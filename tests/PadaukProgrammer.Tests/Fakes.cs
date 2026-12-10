@@ -140,6 +140,20 @@ internal sealed class BoardState
 
     public bool UartOpen { get; set; }
 
+    /// <summary>A board method that throws (as ChipSharp throws for a wrong pin or bus) after <see cref="FailAfter"/> calls.</summary>
+    public string? FailOn { get; set; }
+
+    public int FailAfter { get; set; }
+
+    public void Maybe(string method)
+    {
+        if (method == FailOn && FailAfter-- <= 0)
+        {
+            FailOn = null;
+            throw new ArgumentOutOfRangeException("pin", $"the fake board's {method} failed");
+        }
+    }
+
     public int UartBaud { get; set; }
 
     public int InterruptsOffCount { get; set; }
@@ -197,7 +211,11 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
 
     public void SetControl(Supply supply, int step) => state.Analog.Set(supply, step);
 
-    public int MeasureMillivolts(Supply supply) => state.Analog.MeasureMillivolts(supply);
+    public int MeasureMillivolts(Supply supply)
+    {
+        state.Maybe(nameof(MeasureMillivolts));
+        return state.Analog.MeasureMillivolts(supply);
+    }
 
     public int ReferenceMillivolts => 3300;
 
@@ -274,6 +292,7 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
     public bool DataRead()
     {
         Call();
+        state.Maybe(nameof(DataRead));
         var lines = state.Lines;
         return lines.DataIsOutput ? lines.DataLevel : lines.Ic is { Drives: true } ic && ic.Data;   // else the pull-down
     }
@@ -322,6 +341,7 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
 
     public int CounterMeasure(int microseconds)
     {
+        state.Maybe(nameof(CounterMeasure));
         Assert.True(state.CounterOpen, "a measurement before CounterOpen");
         state.Nanoseconds += microseconds * 1000L;
         var loop = RunningLoop();
@@ -380,6 +400,7 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
 
     public int TargetUartRead(Span<byte> buffer)
     {
+        state.Maybe(nameof(TargetUartRead));
         Assert.True(state.UartOpen, "the UART read before it is open");
         var serial = RunningSerial();
         return serial is not null && serial.OpenedAt == serial.Baud ? serial.Read(buffer) : 0;
