@@ -20,10 +20,10 @@ internal static class Pins
     public const int Led3 = 17;
     public const int Button = 13;   // a push button to GND; the internal pull-up holds it high when not pressed
 
-    // ---- the analog stage (step 2, not built yet) ----
-    public const int VppControl = 25;   // DAC channel 1 -> the VPP op-amp stage (x 3.94)
-    public const int VddControl = 26;   // DAC channel 2 -> the VDD op-amp stage (x 2)
-    public const int VddSense = 34;     // ADC1 channel 6 <- VDD / 6 (100k / 20k); input-only pin
+    // ---- the analog stage (step 2): README.md has the circuit ----
+    public const int VppControl = 25;   // DAC 1 (8 bits) -> the VPP op-amp stage, gain 1 + 20k / 6.8k = 3.94
+    public const int VddControl = 26;   // DAC 2 (8 bits) -> the VDD op-amp stage, gain 1 + 20k / 20k = 2
+    public const int VddSense = 34;     // ADC1 channel 6 <- VDD / 6 (100k over 20k); input-only pin
     public const int VppSense = 35;     // ADC1 channel 7 <- VPP / 6; input-only pin
 
     // ---- the target's lines (step 3 on), each through 1 kohm with Schottky clamps to 3.3 V and GND ----

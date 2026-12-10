@@ -33,10 +33,10 @@ public static class Protocol
     /// <summary>'B': answers one byte, 1 while the button is pressed.</summary>
     public const byte GetButton = (byte)'B';
 
-    /// <summary>'O': VDD and VPP in millivolts (two u32). Only free-pdk's test tool sends it.</summary>
+    /// <summary>'O': VDD and VPP in millivolts (two u32). easypdkprog never sends it (free-pdk's test tool and ours do).</summary>
     public const byte SetVoltages = (byte)'O';
 
-    /// <summary>'U': answers the reference, VDD and VPP measured, in millivolts (three u32). Test tool only.</summary>
+    /// <summary>'U': answers the reference, VDD and VPP measured, in millivolts (three u32). Test tools only.</summary>
     public const byte GetVoltages = (byte)'U';
 
     /// <summary>'S': a u16 byte offset into the IC buffer, then the bytes to put there.</summary>
@@ -108,9 +108,9 @@ public static class Protocol
     /// </summary>
     public const int HardwareMajor = 9;
 
-    /// <summary>This firmware's version: 0.1, step 1 (the link, 'I', 'L', 'B', the buffer).</summary>
+    /// <summary>This firmware's version: 0.n at step n (0.3: the link, the supplies, the flash ICs).</summary>
     public const int SoftwareMajor = 0;
-    public const int SoftwareMinor = 1;
+    public const int SoftwareMinor = 3;
 
     /// <summary>The IC buffer's size in bytes: 0x1000 words of 16 bits, as the Easy PDK's.</summary>
     public const int BufferBytes = 0x2000;

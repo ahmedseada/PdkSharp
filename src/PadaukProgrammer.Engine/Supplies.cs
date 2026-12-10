@@ -1,0 +1,189 @@
+// Padauk programmer: a firmware for Padauk microcontroller programmers built with ChipSharp.
+// Copyright (C) 2026 Ahmed Seada
+//
+// The supplies follow free-pdk's Easy PDK programmer (its fpdk.c sets VDD and VPP from a DAC through op-amp stages);
+// the regulation against a measurement is this firmware's own.
+//
+// This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+// License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+// version. This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+// implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more
+// details. You should have received a copy of the GNU General Public License along with this program. If not, see
+// <https://www.gnu.org/licenses/>.
+
+using System;
+
+namespace PadaukProgrammer;
+
+/// <summary>
+/// The target's two supplies, VDD and VPP, set to a voltage and held there by measuring them: the board drives a control
+/// output (a DAC step) into an op-amp stage and measures the stage's output; this class decides the steps.
+/// </summary>
+/// <remarks>
+/// <para>
+/// <see cref="Set"/> approaches the voltage asked for from below and stops at the highest step whose measured output is
+/// not above it (within one step of it), so the supply is never left above the request as the board measures it:
+/// </para>
+/// <list type="number">
+/// <item>It starts at the board's model's step for <see cref="StartPercent"/> % of the voltage, waits the board's settle
+/// time and measures.</item>
+/// <item>Then it moves up by <see cref="ApproachPercent"/> % of the distance left (at least one step), with the volts per
+/// step it has seen so far, until less than one step is left; a measurement above the request moves it down again.</item>
+/// <item>It never goes past the model's step for <see cref="CapPercent"/> % of the request: a supply that does not get
+/// there (no +15 V, a broken stage) or a measurement that reads low (a broken divider) cannot push the output far above
+/// the request. A measurement under <see cref="ImplausiblePercent"/> % of what the model expects is taken as such a fault
+/// at once.</item>
+/// </list>
+/// <para>
+/// A request above the board's limit, or one that cannot be met so, fails: the caller then switches both supplies off
+/// (<see cref="Off"/>), as everything that fails does.
+/// </para>
+/// </remarks>
+public static class Supplies
+{
+    /// <summary>The first step: the model's for this part of the voltage asked for, safely below it.</summary>
+    public const int StartPercent = 90;
+
+    /// <summary>Each move up covers this part of the distance left (the rest is margin for a slope that is off).</summary>
+    public const int ApproachPercent = 80;
+
+    /// <summary>The highest step ever set: the model's for this part of the voltage asked for (and one step more).</summary>
+    public const int CapPercent = 108;
+
+    /// <summary>A first measurement under this part of what the model expects is a fault (only from 1 V up).</summary>
+    public const int ImplausiblePercent = 50;
+
+    /// <summary>The most moves before the regulation gives up.</summary>
+    public const int MaxMoves = 16;
+
+    private static int _vddStep;
+    private static int _vppStep;
+
+    /// <summary>True while either supply's control output is above 0.</summary>
+    public static bool On => _vddStep != 0 || _vppStep != 0;
+
+    /// <summary>The control step a supply is at.</summary>
+    public static int Step(Supply supply) => supply == Supply.Vdd ? _vddStep : _vppStep;
+
+    /// <summary>Both supplies off (VDD first, then VPP, as the Easy PDK leaves programming mode).</summary>
+    public static void Off<TBoard>(ref TBoard board)
+        where TBoard : struct, IBoard
+    {
+        Apply(ref board, Supply.Vdd, 0);
+        Apply(ref board, Supply.Vpp, 0);
+    }
+
+    /// <summary>
+    /// Sets <paramref name="supply"/> to <paramref name="millivolts"/> (0: off) as the remarks say, and waits until it has
+    /// settled. False when the request is above the board's limit or cannot be met; the supply is then left where the
+    /// regulation stopped, and the caller switches everything off.
+    /// </summary>
+    public static bool Set<TBoard>(ref TBoard board, Supply supply, int millivolts)
+        where TBoard : struct, IBoard
+    {
+        if (millivolts <= 0)
+        {
+            Apply(ref board, supply, 0);
+            return true;
+        }
+
+        if (millivolts > board.LimitMillivolts(supply))
+        {
+            return false;
+        }
+
+        var top = board.ControlSteps - 1;
+        var fullScale = board.FullScaleMillivolts(supply);
+        var modelSlope = fullScale * 100 / top;   // the model's millivolts per step, times 100
+        var slope = modelSlope;
+        var cap = Math.Min(top, StepFor(millivolts * CapPercent / 100, top, fullScale) + 1);
+        var step = Math.Min(cap, StepFor(millivolts * StartPercent / 100, top, fullScale));
+
+        var measured = Move(ref board, supply, step);
+        var expected = (int)((long)step * fullScale / top);
+        if (expected >= 1000 && measured * 100 < expected * ImplausiblePercent)
+        {
+            return false;   // the stage does not follow its control, or its measurement is broken
+        }
+
+        for (var move = 0; move < MaxMoves; move++)
+        {
+            if (measured > millivolts)
+            {
+                if (step == 0)
+                {
+                    return false;   // above the request with the control at 0: something else drives it
+                }
+
+                step = Math.Max(0, step - Math.Max(1, CeilingDivide((measured - millivolts) * 100, slope)));
+                measured = Move(ref board, supply, step);
+                continue;
+            }
+
+            var left = millivolts - measured;
+            if (left * 100 < slope)
+            {
+                return true;   // less than one step below: the highest step that is not above
+            }
+
+            if (step >= cap)
+            {
+                return false;   // not there at the cap: no supply to the stage, or a measurement that reads low
+            }
+
+            var up = Math.Min(cap - step, Math.Max(1, left * ApproachPercent / slope));
+            var before = measured;
+            step += up;
+            measured = Move(ref board, supply, step);
+
+            // the volts per step seen, when they are plausible (half to twice the model's)
+            var seen = (measured - before) * 100 / up;
+            if (seen * 2 > modelSlope && seen < modelSlope * 2)
+            {
+                slope = seen;
+            }
+        }
+
+        return measured <= millivolts && (millivolts - measured) * 100 < 2 * slope;
+    }
+
+    /// <summary>The supply's output, measured, in millivolts (0 for a reading below 0).</summary>
+    public static int Measure<TBoard>(ref TBoard board, Supply supply)
+        where TBoard : struct, IBoard =>
+        Math.Max(0, board.MeasureMillivolts(supply));
+
+    // the model's step for a voltage: millivolts * top / full scale, to the nearest step
+    private static int StepFor(int millivolts, int top, int fullScale) =>
+        (int)Math.Min(top, ((long)millivolts * top + fullScale / 2) / fullScale);
+
+    private static int Move<TBoard>(ref TBoard board, Supply supply, int step)
+        where TBoard : struct, IBoard
+    {
+        Apply(ref board, supply, step);
+        board.DelayMicroseconds(board.SettleMicroseconds);
+        return Measure(ref board, supply);
+    }
+
+    private static void Apply<TBoard>(ref TBoard board, Supply supply, int step)
+        where TBoard : struct, IBoard
+    {
+        board.SetControl(supply, step);
+        if (supply == Supply.Vdd)
+        {
+            _vddStep = step;
+        }
+        else
+        {
+            _vppStep = step;
+        }
+    }
+
+    private static int CeilingDivide(int dividend, int divisor) => (dividend + divisor - 1) / divisor;
+
+    /// <summary>Forgets the steps (the tests' fresh start; the board's outputs are switched off by <see cref="Off"/>).</summary>
+    internal static void Reset()
+    {
+        _vddStep = 0;
+        _vppStep = 0;
+    }
+}

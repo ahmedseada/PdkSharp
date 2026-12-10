@@ -5,16 +5,20 @@ A programmer for Padauk microcontrollers (the PFS154 first) whose firmware is wr
 programmer**, so free-pdk's own host tool, `easypdkprog`, and `chipsharp flash -t pfs154-bare` drive it as they drive
 an Easy PDK.
 
-**Status: step 1 of 6.** The link works: easypdkprog finds the programmer and reads its version; the LEDs, the button
-and the IC buffer answer. It does not touch a Padauk chip yet: every IC command answers "not supported". Built and
-checked in ChipSharp's simulator; **not yet run on a real board.** Never put a chip in the socket before step 2's
-voltage checks have passed with an empty socket.
+**Status: step 3 of 6.** The link works: easypdkprog finds the programmer and reads its version; the LEDs, the button
+and the IC buffer answer. Step 2 adds the supplies: 'O' sets VDD and VPP, regulated against their measurement, and
+'U' reads them back (`tools\meter.ps1`). Step 3 programs flash ICs (the PFS154, the PFS173, the PFS172): 'P' probe,
+'R' read, 'Z' blank check, 'E' erase, 'W' write, 'V' verify; the OTP ICs answer "not supported" until step 6, and
+calibration ('C') comes in step 4. The engine is tested on the PC against a model of the PFS154's programming
+interface; the ESP32 firmware of steps 2 and 3 needs ChipSharp's `Dac` (being added to ChipSharp), step 1's was
+checked in ChipSharp's simulator; **nothing has run on a real board yet.** Never put a chip in the socket before step
+2's meter checks have passed with an empty socket.
 
 | Step | What | State |
 |---|---|---|
 | 1 | Repository, architecture, the link: 'I' version, 'L' LEDs, 'B' button, 'S'/'G' buffer, on the classic ESP32 | done (simulator) |
-| 2 | Control voltages ('O'/'U' and the closed loop): DACs, the op-amp stage, voltage sense; meter checks, no chip | next (needs ChipSharp's `Dac`) |
-| 3 | 'P' probe, 'R' read, 'Z' blank check, 'E' erase, 'W' write, 'V' verify on a PFS154 | |
+| 2 | Control voltages ('O'/'U' and the closed loop): DACs, the op-amp stage, voltage sense; meter checks, no chip | engine and tests done; the ESP32 build waits for ChipSharp's `Dac` |
+| 3 | 'P' probe, 'R' read, 'Z' blank check, 'E' erase, 'W' write, 'V' verify on a PFS154 | engine and tests done; the ESP32 build waits for `Dac` |
 | 4 | 'C' calibration (needs ChipSharp's `PulseCounter`) | |
 | 5 | 'X'/'Q'/'D' run mode: the target's serial port to the PC | |
 | 6 | OTP chips (PMS150C) | |
@@ -40,26 +44,73 @@ Apache-2.0, which GPL-3.0 code may use.
 ## How it is built
 
 ```
-src/PadaukProgrammer.Engine   the engine, the same on every board: frames, commands, the IC buffer (later the Padauk
-                              sequences). Plain C#, no reference to ChipSharp: the tests run it on the PC.
+src/PadaukProgrammer.Engine   the engine, the same on every board: frames, commands, the IC buffer, the supplies'
+                              regulation (Supplies.cs) and the Padauk sequences (Padauk.cs). Plain C#, no reference to
+                              ChipSharp: the tests run it on the PC.
 src/PadaukProgrammer.Esp32    the classic ESP32's firmware: its board layer (Pins.cs, Esp32Board.cs, UartLink.cs) and
                               Program.cs, the main loop. References the engine and ChipSharp.Hardware.
-tests/PadaukProgrammer.Tests  the engine on the PC with a fake link and a fake board (xUnit)
-tools/                        setup-chipsharp.ps1, build.ps1, emulator-check.ps1, link-test.ps1
+tests/PadaukProgrammer.Tests  the engine on the PC with a fake link, a fake board (its analog stage modelled) and a
+                              fake PFS154 in the socket (xUnit)
+tools/                        setup-chipsharp.ps1, build.ps1, emulator-check.ps1, link-test.ps1, meter.ps1,
+                              bench.ps1 (the bit sequences timed on the ESP32 in ChipSharp's simulator)
 ```
 
 - A board gives the engine two structs: an `IHostLink` (bytes to and from the PC, as they are) and an `IBoard` (LEDs,
-  button, milliseconds; later VDD/VPP, their measurement, the target's lines, the pulse counter). The engine's
+  button, milliseconds; the two supplies' control outputs, their model and limits, their measurement and settle time;
+  later the target's lines and the pulse counter). The engine's
   `Engine.Poll<TLink, TBoard>(ref link, ref board)` is generic over them with `struct` constraints, so ChipSharp
   compiles one copy per board with direct calls (no interfaces at run time, no heap), and the tests pass fakes.
 - The engine keeps its state in static fields (one programmer per firmware; the 8 KB IC buffer is a static array in
   RAM). `Engine.Reset()` starts it afresh (the tests run one at a time).
-- A board's main loop is `while (true) Engine.Poll(ref link, ref board);`.
+- A board's main loop is `Engine.Start(ref board);` then `while (true) Engine.Poll(ref link, ref board);`.
+
+### The supplies (step 2)
+- `Supplies.Set` regulates a supply against its measurement: it starts at the board model's step for 90 % of the
+  voltage, then moves up by 80 % of the distance left (with the volts per step it has seen) until it is within one step
+  **below** the request, so it is never left above it as the board measures it. It never goes past the model's step
+  for 108 % of the request, and a first measurement under half of what the model expects stops it at once: a missing
+  +15 V, a broken stage or a divider that reads low cannot push the output far above the request.
+- A request above the board's limits (the ESP32: VDD 6.0 V, VPP 11.0 V; easypdkprog's table needs at most 5.8 V and
+  10.5 V), or one not reached that way, switches both supplies off and answers 'E'.
+- The supplies are off at start (`Engine.Start`), after any failure, and when the PC has sent nothing for 5 s (the Easy
+  PDK keeps an 'O''s voltages after its port closes; a board behind a UART bridge cannot see the close). All LEDs are
+  lit while a supply is on.
+- The ESP32 measures through its ADC1 with ESP-IDF's line for 12 dB (ChipSharp's `Adc.Volts` plus 142 mV), 16
+  readings averaged, and waits 2 ms after each change. The ESP32's ADC is accurate to a few percent only: the meter
+  checks below find out how far; the ADS1115 is the fix if it is too far.
+
+### When something fails
+ChipSharp's DACs (and PWM outputs) keep their last value when a program stops, so a failure must never stop the
+program with VPP or VDD up. Every command runs inside try/catch (ChipSharp catches .NET's exceptions on the chips with
+a heap, the ESP32 among them, including its own checks of pins, buses and indexes): on any exception the supplies go
+off, the target's lines are released, and the PC gets an error frame; the firmware goes on answering. A catch cannot
+cover a stack overflow, a CPU fault or a hang (ChipSharp stops the watchdogs): then the DACs keep driving, and the 220k
+pull-downs cannot pull against them (they hold the op-amps' inputs at 0 V only while the DACs are off: at power-up and
+reset). The LEDs are lit while a supply is on: if they stay lit and the programmer no longer answers, unplug the 15 V
+source, then the board.
+
+### Programming flash ICs (step 3)
+`Padauk.cs` follows free-pdk's fpdk.c: enter with the command's entry pair (VPP, 100 us, VDD, 500 us: the IC resets into
+programming mode as VDD comes up with VPP at least 2 V above it), the key 0xA5A5A5A0 + command (read 6, write 7, erase 3;
+the PFS172's read 0xC and erase 5), the IC's 16-bit answer (its id in the low 12 bits) read with the data line turned
+round, one more clock, then the operation's voltages (VDD then VPP; 1 ms each for a read, 10 ms for a write or an
+erase) and the operation: words read as 13 address bits out, 14 data bits in (the first on a clock held 5 us), one
+turn-round clock; blocks of 4 words written as 4 x 14 data bits and 13 address bits, then 8 clocks of 15 + 15 us and
+one more (blank blocks skipped); an erase as 2 clocks held 5 ms. Leaving: the lines released, VDD and VPP off, 10 ms
+(110 ms after a write or an erase). The voltages and sizes come in each command from easypdkprog; the error codes are
+the Easy PDK's: 0xFFFE the entry voltages, 0xFFFD the operation's, 0xFFFC another IC (or none), 0xFFFB verify, 0xFFFA
+not blank, 0xFFFF an IC type without support yet (the OTP ICs). Every bit sequence runs with the interrupts off; the
+long waits sleep.
+
+Timing on the classic ESP32 (40 MHz under ChipSharp), measured in ChipSharp's simulator (`tools\bench.ps1`): about
+7.4 us a clock (135 kHz, close to the original Padauk writer's speed), 208 us a word read, 830 us a block written. A
+whole PFS154 (2048 words) is about 0.45 s to read or verify and 0.6 s to write with the entry and leave waits: inside
+the 1 s easypdkprog gives each command (a PFS173's 3072 words: about 0.7 s).
 
 ### Versions ('I')
-`FREE-PDK EASY PROG - HW:9.1 SW:0.1 PROTO:1.3`. easypdkprog accepts a programmer only with **PROTO 1.3** exactly; HW
+`FREE-PDK EASY PROG - HW:9.1 SW:0.3 PROTO:1.3`. easypdkprog accepts a programmer only with **PROTO 1.3** exactly; HW
 and SW it only prints. **HW 9.n** marks this repository's programmers, far from the Easy PDK boards' 1.x, with n the
-board (1 = the classic ESP32; the next boards 2, 3, ...); **SW 0.1** is this firmware at step 1, going up with the steps.
+board (1 = the classic ESP32; the next boards 2, 3, ...); **SW 0.n** is this firmware at step n (0.3 now), going up with the steps.
 
 ### Talking to easypdkprog
 - easypdkprog opens the port at 115200, raises DTR, empties its input and sends 'I', then waits **50 ms** for the
@@ -70,9 +121,9 @@ board (1 = the classic ESP32; the next boards 2, 3, ...); **SW 0.1** is this fir
 - DTR coming on does not reset an ESP32-DevKitC: its auto-reset circuit resets the chip only while RTS is on and DTR
   off. Whether a given PC leaves RTS on when easypdkprog opens the port is what the board check below finds out: the
   LEDs flash for 100 ms whenever the firmware starts.
-- Commands of later steps answer so that easypdkprog stops cleanly: 'P', 'Z', 'E', 'R', 'W', 'V' with the result
-  0xFFFF ("ERROR: unknown" / "FPDK_ERROR: unknown"), 'C', 'X' (and the test tool's 'O', 'U') with an error frame
-  ("Calibration failed", "Could not start IC"), 'Q' with an ack; 'D' gets no answer, as on the Easy PDK.
+- Commands of later steps answer so that easypdkprog stops cleanly: an OTP IC's 'R', 'Z', 'W', 'V' with the result
+  0xFFFF ("FPDK_ERROR: unknown"), 'C' and 'X' with an error frame ("Calibration failed", "Could not start IC"), 'Q'
+  with an ack; 'D' gets no answer, as on the Easy PDK.
 
 ## Build, test, check in the simulator
 
@@ -93,6 +144,10 @@ released, the projects switch to `<PackageReference Include="ChipSharp.Hardware"
 tool.
 
 Step 1's numbers: the ESP32 image is 12 KB (iram 9.9 KB of 128 KB, dram 10.8 KB of 192 KB with the 8 KB IC buffer).
+Steps 2 and 3 (with ChipSharp 51dfa44, its `Dac`): 40 KB (iram 33.3 KB, dram 15.9 KB and the 128 KB heap the
+failure handling's try/catch needs). `tools\emulator-check.ps1` runs it in chipsim with fixed sense voltages: the
+step-1 frames, 'U', an 'O' above the limit refused with no DAC moved, and 'P' with an empty socket (VPP's DAC then
+VDD's, the 49 clocks of the key and its answer, VDD's DAC off then VPP's, "nothing found").
 
 ## The classic ESP32 board (ESP32-DevKitC and its 30/38-pin clones, ChipSharp target `esp32-devkitc`)
 
@@ -125,9 +180,12 @@ low.
 Avoided: 0, 2, 5, 12, 15 (strapping), 6-11 (flash). Until their steps, the firmware keeps 18, 19 (pulled down), 21,
 22, 23, 25 and 26 as inputs. Optional: GPIO15 to GND through 1 kohm silences the ESP32 ROM's boot messages on UART0.
 
-### The analog stage (step 2, NOT BUILT YET)
+### Step 2 wiring: the analog stage
 Free-pdk's Easy PDK design (Rev 1.2) with the parts at hand: an LM358 on +15 V, the VDD stage x2 (0-6.6 V), the VPP
-stage x3.94 (0-13 V; the programmer needs at most 10.5 V), outputs read back through /6 dividers.
+stage x3.94 (0-13 V; the programmer needs at most 10.5 V), outputs read back through /6 dividers into GPIO34 and
+GPIO35. Build it on the breadboard with NO chip in the socket. Check the +15 V source with the meter before connecting
+it (14.5-15.5 V), and connect its ground to the ESP32's GND. The target-line resistors and Schottky clamps are for step
+3 (a chip in the socket): step 2 can leave them out.
 
 ```
  +15 V supply (PD trigger board at 15 V, or an MT3608 boost set to 15 V): 100 nF + 47 uF to GND at the LM358's pin 8.
@@ -166,11 +224,12 @@ stage x3.94 (0-13 V; the programmer needs at most 10.5 V), outputs read back thr
 | ESP32 DevKit (classic) + USB cable | the programmer | owned |
 | 3 LEDs + 3 x 330 ohm, 1 push button | step 1 (optional) | owned (kit) |
 | LM358 (DIP-8) + DIP-8 socket | the op-amp stage | owned (IC kit, sockets) |
-| Resistors 20k x3, 6.8k, 220k x2, 100k x2, 20k x2 (dividers), 2.2k, 1k x5 | the stage, the dividers, the line resistors | owned (1 % kit; 6.8k/220k stand in for Easy PDK's 6.2k/240k) |
+| Resistors 20k x3, 6.8k, 220k x2, 100k x2, 20k x2 (dividers), 2.2k; 1k x5 (step 3) | the stage, the dividers, the bleeder, the line resistors | owned (1 % kit; 6.8k/220k stand in for Easy PDK's 6.2k/240k) |
 | Electrolytic 47 uF (25 V+) | the +15 V rail | owned (kit) |
-| **100 nF ceramic capacitors** | rail decoupling, op-amp outputs | **buy** (none in the orders) |
-| **Schottky diodes: BAT43 or BAT85 (DO-35), or BAT54S (SOT-23) + adapter** | 10 clamps on the target lines | **buy** (only 1N4148 owned: they clamp too high; 1N5817/1N5819 are too slow) |
-| +15 V: USB-C PD trigger board set to 15 V | the op-amp supply | owned; **needs a PD charger that offers 15 V** (or **buy** MT3608 modules) |
+| **100 nF ceramic capacitors** | step 2: rail decoupling, op-amp outputs | **buy** (none in the orders; not in hand yet) |
+| +15 V: USB-C PD trigger board set to 15 V | step 2: the op-amp supply | owned; **needs a PD charger that offers 15 V, or buy MT3608 modules** (not in hand yet) |
+| **A digital multimeter** | step 2: the meter checks | **check**: not in the orders nor the buy list |
+| **Schottky diodes: BAT43 or BAT85 (DO-35), or BAT54S (SOT-23) + adapter** | step 3: 10 clamps on the target lines | **buy** (not in hand yet; only 1N4148 owned: they clamp too high; 1N5817/1N5819 are too slow) |
 | ADS1115 module | optional precise voltage sense (I2C) | owned |
 | DIP-16 socket | the target socket | owned |
 | **SOP8 150 mil to DIP8 clamshell socket** | SOP-8 Padauk chips | **buy** (with the chips) |
@@ -182,8 +241,8 @@ stage x3.94 (0-13 V; the programmer needs at most 10.5 V), outputs read back thr
 1. Build as above, then flash: `.tools\chipsharp\chipsharp.exe flash src\PadaukProgrammer.Esp32\bin\Release\net10.0\PadaukProgrammer.Esp32.dll -t esp32-devkitc --port COM6`
    (your board's port). With LEDs wired, all three flash for 100 ms when it starts.
 2. Install easypdkprog: `.tools\chipsharp\chipsharp.exe setup -t pfs154-bare`.
-3. With the port: `easypdkprog -p COM6 -v probe`. Expected: `FREE-PDK EASY PROG - Hardware:9.1 Firmware:0.1 Protocol:1.3`,
-   then `Probing IC... ERROR: unknown` (no IC commands in step 1). Watch the LEDs: if they flash as easypdkprog starts,
+3. With the port: `easypdkprog -p COM6 -v probe`. Expected: `FREE-PDK EASY PROG - Hardware:9.1 Firmware:0.1 Protocol:1.3` (0.2, 0.3 with the later steps'
+   firmware), then `Probing IC... ERROR: unknown` with step 1's firmware (`Nothing found.` from step 3 on). Watch the LEDs: if they flash as easypdkprog starts,
    opening the port reset the board (report it; easypdkprog then says it found no programmer).
 4. Without the port: `easypdkprog -v probe`. Expected: `Searching programmer... found: COM6` and the same lines. (The
    search opens every lower-numbered COM port with DTR on: unplug other boards, an Uno would reset.)
@@ -192,4 +251,87 @@ stage x3.94 (0-13 V; the programmer needs at most 10.5 V), outputs read back thr
 6. ChipSharp's port detection: `.tools\chipsharp\chipsharp.exe flash ..\ChipSharp\examples\pfs154-blink\bin\Release\net10.0\Pfs154Blink.dll -t pfs154-bare`
    (build that example first with `dotnet build -c Release` in its folder) without `--port`: the flash should say it
    found the programmer on COM6 by its version answer, then fail at easypdkprog's erase with `FPDK_ERROR: unknown`
-   (expected in step 1: nothing is written, the socket stays unpowered).
+   (expected in step 1: nothing is written, the socket stays unpowered; from step 3 on, with an empty socket:
+   `FPDK_ERROR: command ack failed / wrong icid`).
+
+## Step 2: meter checks (NO chip in any socket)
+Wire the analog stage above (no target-line parts needed), flash the step-2 firmware as in step 1's item 1, and keep
+the meter's black lead on GND (socket pin 12). VDD is socket pin 5, VPP socket pin 8.
+1. Before connecting the +15 V source to the LM358: the source reads 14.5-15.5 V; the ESP32's 3V3 pin 3.2-3.4 V.
+2. Connected, firmware running, nothing set: VDD and VPP read below 0.05 V; the LEDs are off.
+3. `powershell -ExecutionPolicy Bypass -File tools\meter.ps1 -Port COM6 -Sweep`: each step is set and its readback
+   shown live; read the meter, compare, press Enter for the next (Esc stops; both supplies go off at the end). While a
+   supply is on, all LEDs are lit. The readback should sit at most one step below the target (VDD 26 mV, VPP 54 mV);
+   the meter within about 3 % of the target (the ESP32's ADC is not more accurate than that):
+
+   | Step | Set (V) | Meter on VDD (pin 5) | Meter on VPP (pin 8) |
+   |---|---|---|---|
+   | 1-6 | VDD 2.0 / 2.5 / 3.0 / 4.3 / 5.0 / 5.8, VPP 0 | 1.94-2.06 / 2.43-2.58 / 2.91-3.09 / 4.17-4.43 / 4.85-5.15 / 5.63-5.97 | below 0.05 |
+   | 7-13 | VPP 4.5 / 5.5 / 6.5 / 8.0 / 8.5 / 9.0 / 10.5, VDD 0 | below 0.05 | 4.37-4.64 / 5.34-5.67 / 6.31-6.70 / 7.76-8.24 / 8.25-8.76 / 8.73-9.27 / 10.19-10.82 |
+   | 14 | VDD 2.5, VPP 5.5 | 2.43-2.58 | 5.34-5.67 |
+   | 15 | VDD 5.8, VPP 8.5 | 5.63-5.97 | 8.25-8.76 |
+   Write down, for each step, the meter and the readback: if they differ by more than 3 %, the sense needs a
+   correction (or the ADS1115) before step 3.
+4. Limits: `tools\meter.ps1 -Port COM6 -Vdd 6.5 -Once` and `-Vpp 11.5 -Once` both say REFUSED, and the meter stays
+   below 0.05 V.
+5. The PC going quiet: `tools\meter.ps1 -Port COM6 -Vdd 5.0 -Vpp 8.5`, then close the PowerShell window (do not press
+   Enter): within about 5 s both supplies fall below 0.05 V and the LEDs go out.
+6. A missing +15 V: unplug the 15 V source, then `tools\meter.ps1 -Port COM6 -Vpp 8.5 -Once`: REFUSED, VPP stays
+   below 0.05 V. Plug it back in.
+
+## Step 3 wiring: the target socket and its lines
+On top of step 2's analog stage, with the board and the 15 V source unplugged while wiring:
+
+| ESP32 | through | to the DIP-16 socket (pins 5-12 only) | target pin |
+|---|---|---|---|
+| analog stage's VDD output | (direct) | pin 5 | VDD |
+| GPIO23 | 1 kohm | pin 6 | PA7 (run mode, step 5) |
+| GPIO19 | 1 kohm | pin 7 | PA6 = ICPDA |
+| analog stage's VPP output | (direct) | pin 8 | PA5 = VPP |
+| GPIO18 | 1 kohm | pin 9 | PA3 = ICPCK |
+| GPIO21 | 1 kohm | pin 10 | PA4 |
+| GPIO22 | 1 kohm | pin 11 | PA0 (run mode, step 5) |
+| GND | (direct) | pin 12 | GND |
+
+On each of the five 1 kohm lines, at the socket side: a Schottky diode (BAT43 / BAT85, or one half of a BAT54S) from
+the line to the ESP32's 3.3 V (cathode at 3.3 V), and one from GND to the line (anode at GND). They keep the target's
+up-to-5.8 V off the ESP32's pins (no ESP32 pin takes more than 3.6 V). Check every diode's direction with the LCR-T4
+first. A PFS154-S08 (in an SOP8-to-DIP8 socket) or a PMS150C-D08 goes in with its pin 1 at the socket's pin 5; a
+PFS154-S16/D16 fills the socket (its pins 5-12 are the same lines).
+
+The ESP32 reads the IC's data line at the read voltages (VDD 2.0-2.5 V); its guaranteed input-high level is 0.75 x
+3.3 V = 2.475 V, its real threshold near half of that: it should read correctly, and a capture (below) shows it if not.
+
+## Step 3: programming a PFS154 (only after step 2's meter checks passed)
+Unplug the USB cable and the 15 V source, put a **PFS154** (a flash chip: rewritable) in the socket, pin 1 at the
+socket's pin 5, plug both back in. `COM6` is your board's port; easypdkprog from `chipsharp setup -t pfs154-bare`.
+1. `easypdkprog -p COM6 -v probe`: `Probing IC... found.`, `TYPE:FLASH RSP:0x1AA1 VPP=4.50 VDD=2.00`, `IC is supported:
+   PFS154 ... ICID:0xAA1`. "Nothing found." means no answer: check the chip's orientation and the clock and data wiring.
+2. `easypdkprog -p COM6 -n PFS154 read blank.hex`: `Reading IC (2048 words)...done.` A new chip reads 0x3FFF in every
+   word but 0x7E0-0x7EF (its factory values).
+3. Build ChipSharp's blink for the PFS154 (`dotnet build -c Release` in `..\ChipSharp\examples\pfs154-blink`, then
+   `.tools\chipsharp\chipsharp.exe build ..\ChipSharp\examples\pfs154-blink\bin\Release\net10.0\Pfs154Blink.dll -t pfs154-bare -o artifacts\pfs154-blink`)
+   and write it: `easypdkprog -p COM6 -n PFS154 --nocalibrate write artifacts\pfs154-blink\Pfs154Blink.hex`:
+   `Erasing IC... done.`, `Writing IC (N words)... done.` (easypdkprog verifies after writing; `-v` shows it).
+   `--nocalibrate` is needed until step 4: ChipSharp's PFS154 programs ask for the IHRC calibration, which this
+   firmware does not do yet; without it the oscillator runs untrimmed (a few percent off), which a blink does not mind.
+4. Read it back: `easypdkprog -p COM6 -n PFS154 read back.hex`, and compare with the .hex you wrote (the same words where
+   the program is, 0x3FFF after it).
+5. `chipsharp flash` until step 4: `.tools\chipsharp\chipsharp.exe flash ..\ChipSharp\examples\pfs154-blink\bin\Release\net10.0\Pfs154Blink.dll -t pfs154-bare`
+   finds the programmer, erases, writes and verifies, then **fails at calibration** (`Calibration failed`): easypdkprog
+   has already written its calibration loop into the chip by then, so the chip does not run the blink. Write it again
+   with item 3's command (`--nocalibrate`) afterwards. From step 4 on, this command works as it is.
+6. Erase: `easypdkprog -p COM6 -n PFS154 erase`: `Erasing IC... done.`; then item 2's read shows it blank again.
+7. Another chip's name: `easypdkprog -p COM6 -n PFS173 read x.hex` with the PFS154 in: `FPDK_ERROR: command ack failed
+   / wrong icid`.
+8. Run it: take the chip out (power off first) and wire it as the pfs154-blink README says (5 V, an LED on PA4); it
+   blinks.
+
+When something fails, capture it with the logic analyzer (PulseView, 8 MHz or more, 1 s, trigger on ICPCK rising):
+- CH0 on ICPCK (socket pin 9), CH1 on ICPDA (pin 7), CH2 on VDD (pin 5), GND to GND. **Not VPP directly** (up to 10.5
+  V): through a 10k / 4.7k divider, if at all.
+- Add PulseView's SPI decoder: CLK = CH0, MOSI = CH1, CPOL 0, CPHA 0, MSB first. Expect, after VDD comes up: the key
+  `A5 A5 A5 A6` (read; `A7` write, `A3` erase), then 16 clocks where the IC answers `1AA1` (3 zeros, a 1, then AA1),
+  then per word 13 address bits, 14 data bits, 1 more; a write's blocks end with 8 slow clocks (15 us high). The
+  "PDK programming sequence v0.4" captures (free-pdk) show the same.
+- Send the .sr file, the command and easypdkprog's `-v` output.

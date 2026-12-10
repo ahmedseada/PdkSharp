@@ -43,14 +43,143 @@ internal readonly struct FakeLink(Wire wire) : IHostLink
     public void Write(ReadOnlySpan<byte> bytes) => wire.Outgoing.AddRange(bytes.ToArray());
 }
 
-/// <summary>What the fake board shows: its LEDs, its button and its clock.</summary>
+/// <summary>
+/// The analog stage of the classic ESP32 board as the tests model it: an 8-bit DAC (0 to its full scale), an LM358
+/// stage per supply (gain, an output no higher than its supply less its headroom, and a floor), a 100k/20k divider and
+/// a 12-bit ADC against 3.3 V (quantised), with errors to set: the DAC's real full scale, the gains, a sense that reads
+/// low or high, a broken sense, a missing +15 V.
+/// </summary>
+internal sealed class AnalogStage
+{
+    public int Steps { get; set; } = 256;
+
+    public double DacFullScaleVolts { get; set; } = 3.3;
+
+    public double VddGain { get; set; } = 2.0;
+
+    public double VppGain { get; set; } = 1 + 20.0 / 6.8;
+
+    /// <summary>The op-amp's supply (0: the +15 V source is missing).</summary>
+    public double SupplyVolts { get; set; } = 15.0;
+
+    /// <summary>How far below its supply the LM358's output can go (TI: 2 V typical at 10 kohm).</summary>
+    public double HeadroomVolts { get; set; } = 2.0;
+
+    public double FloorVolts { get; set; } = 0.005;
+
+    /// <summary>The measurement reads the true output times this (0.98: a sense 2 % low).</summary>
+    public double SenseFactor { get; set; } = 1.0;
+
+    public bool SenseBroken { get; set; }
+
+    public int[] Step { get; } = new int[2];
+
+    /// <summary>The highest true output each supply has had, in volts.</summary>
+    public double[] Highest { get; } = new double[2];
+
+    public List<(Supply Supply, int Step)> Moves { get; } = [];
+
+    public double TrueVolts(Supply supply)
+    {
+        if (SupplyVolts <= 0)
+        {
+            return 0;
+        }
+
+        var gain = supply == Supply.Vdd ? VddGain : VppGain;
+        var ideal = Step[(int)supply] * DacFullScaleVolts / (Steps - 1) * gain;
+        return Math.Min(SupplyVolts - HeadroomVolts, Math.Max(FloorVolts, ideal));
+    }
+
+    /// <summary>Told each time a supply changes (the fake target in the socket), with the true VDD and VPP.</summary>
+    public Action<double, double>? Changed { get; set; }
+
+    public void Set(Supply supply, int step)
+    {
+        Assert.InRange(step, 0, Steps - 1);
+        Step[(int)supply] = step;
+        Moves.Add((supply, step));
+        Highest[(int)supply] = Math.Max(Highest[(int)supply], TrueVolts(supply));
+        Changed?.Invoke(TrueVolts(Supply.Vdd), TrueVolts(Supply.Vpp));
+    }
+
+    public int MeasureMillivolts(Supply supply)
+    {
+        if (SenseBroken)
+        {
+            return 0;
+        }
+
+        // the divider's output (/6) on a 12-bit ADC against 3.3 V, then times 6 again
+        var atPin = TrueVolts(supply) * SenseFactor / 6;
+        var reading = Math.Min(4095, (int)Math.Round(atPin / 3.3 * 4096));
+        return (int)Math.Round(reading * 3300.0 / 4096 * 6);
+    }
+}
+
+/// <summary>What the fake board shows: its LEDs, its button, its clock, its analog stage and its target lines.</summary>
 internal sealed class BoardState
 {
     public int Leds { get; set; } = -1;   // -1 until the engine sets them
 
     public bool Button { get; set; }
 
-    public int Milliseconds { get; set; }
+    /// <summary>The board's time, in nanoseconds: delays, and each line call's cost (<see cref="LineCallNanoseconds"/>).</summary>
+    public long Nanoseconds { get; set; }
+
+    /// <summary>What one call to a target line costs (0: free; the ESP32 at 40 MHz: about what the bench measured).</summary>
+    public long LineCallNanoseconds { get; set; }
+
+    public AnalogStage Analog { get; } = new();
+
+    public TargetLines Lines { get; } = new();
+
+    public int InterruptsOffDepth { get; set; }
+
+    public int InterruptsOffCount { get; set; }
+
+    /// <summary>A board method that throws (as ChipSharp throws for a wrong pin or bus) after <see cref="FailAfter"/> calls.</summary>
+    public string? FailOn { get; set; }
+
+    public int FailAfter { get; set; }
+
+    public void Maybe(string method)
+    {
+        if (method == FailOn && FailAfter-- <= 0)
+        {
+            FailOn = null;
+            throw new ArgumentOutOfRangeException("pin", $"the fake board's {method} failed");
+        }
+    }
+}
+
+/// <summary>
+/// The programmer's ends of the target's clock and data lines, and the IC in the socket (none, or a fake Padauk IC):
+/// who drives the data line, what is read, and any moment both drive it at once (a contention).
+/// </summary>
+internal sealed class TargetLines
+{
+    public bool ClockIsOutput { get; set; }
+
+    public bool ClockHigh { get; set; }
+
+    public bool DataIsOutput { get; set; }
+
+    public bool DataLevel { get; set; }
+
+    public FakePadauk? Ic { get; set; }
+
+    public List<string> Contentions { get; } = [];
+
+    public bool Idle => !ClockIsOutput && !DataIsOutput;
+
+    public void CheckContention(string where)
+    {
+        if (DataIsOutput && Ic is { Drives: true })
+        {
+            Contentions.Add(where);
+        }
+    }
 }
 
 internal readonly struct FakeBoard(BoardState state) : IBoard
@@ -61,21 +190,138 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
 
     public bool ButtonPressed() => state.Button;
 
-    public int Milliseconds => state.Milliseconds;
+    public int Milliseconds => (int)(state.Nanoseconds / 1_000_000);
+
+    public int ControlSteps => state.Analog.Steps;
+
+    // the design's numbers, as the ESP32 board gives them: 3.3 V times the stage's gain
+    public int FullScaleMillivolts(Supply supply) => supply == Supply.Vdd ? 6600 : 13006;
+
+    public int LimitMillivolts(Supply supply) => supply == Supply.Vdd ? 6000 : 11000;
+
+    public void SetControl(Supply supply, int step) => state.Analog.Set(supply, step);
+
+    public int MeasureMillivolts(Supply supply)
+    {
+        state.Maybe(nameof(MeasureMillivolts));
+        return state.Analog.MeasureMillivolts(supply);
+    }
+
+    public int ReferenceMillivolts => 3300;
+
+    public int SettleMicroseconds => 1000;
+
+    public void DelayMicroseconds(int microseconds) => state.Nanoseconds += microseconds * 1000L;
+
+    public void TargetLinesIdle()
+    {
+        Call();
+        var lines = state.Lines;
+        lines.DataIsOutput = false;
+        lines.ClockIsOutput = false;
+        if (lines.ClockHigh)
+        {
+            lines.ClockHigh = false;   // the pull-down takes the clock low
+            lines.Ic?.Falling(state.Nanoseconds);
+        }
+    }
+
+    public void ClockOutput()
+    {
+        Call();
+        state.Lines.ClockIsOutput = true;
+        ClockWrite(false);
+    }
+
+    public void ClockWrite(bool high)
+    {
+        Call();
+        var lines = state.Lines;
+        Assert.True(lines.ClockIsOutput, "the clock written while it is not an output");
+        if (high == lines.ClockHigh)
+        {
+            return;
+        }
+
+        lines.ClockHigh = high;
+        if (high)
+        {
+            lines.Ic?.Rising(lines.DataIsOutput ? lines.DataLevel : null, state.Nanoseconds);
+            lines.CheckContention("a rising clock edge");
+        }
+        else
+        {
+            lines.Ic?.Falling(state.Nanoseconds);
+        }
+    }
+
+    public void DataOutput()
+    {
+        Call();
+        state.Lines.DataIsOutput = true;
+        state.Lines.DataLevel = false;
+        state.Lines.CheckContention("the data line made an output");
+    }
+
+    public void DataInput()
+    {
+        Call();
+        state.Lines.DataIsOutput = false;
+    }
+
+    public void DataWrite(bool high)
+    {
+        Call();
+        Assert.True(state.Lines.DataIsOutput, "the data line written while it is not an output");
+        state.Lines.DataLevel = high;
+        state.Lines.CheckContention("the data line written");
+    }
+
+    public bool DataRead()
+    {
+        Call();
+        state.Maybe(nameof(DataRead));
+        var lines = state.Lines;
+        return lines.DataIsOutput ? lines.DataLevel : lines.Ic is { Drives: true } ic && ic.Data;   // else the pull-down
+    }
+
+    public int InterruptsOff()
+    {
+        state.InterruptsOffDepth++;
+        state.InterruptsOffCount++;
+        return 1;
+    }
+
+    public void InterruptsRestore(int value)
+    {
+        Assert.Equal(1, value);
+        state.InterruptsOffDepth--;
+        Assert.True(state.InterruptsOffDepth >= 0, "interrupts restored more often than turned off");
+    }
+
+    private void Call() => state.Nanoseconds += state.LineCallNanoseconds;
 }
 
-/// <summary>An engine on a fake link and board, started afresh; the PC's side of the protocol.</summary>
+/// <summary>An engine on a fake link and board, started as the firmware starts; the PC's side of the protocol.</summary>
 internal sealed class Session
 {
     private readonly Wire _wire = new();
     private FakeLink _link;
     private FakeBoard _board;
 
-    public Session()
+    public Session(Action<AnalogStage>? analog = null, FakePadauk? ic = null)
     {
-        Engine.Reset();
+        analog?.Invoke(Board.Analog);
+        if (ic is not null)
+        {
+            Board.Lines.Ic = ic;
+            Board.Analog.Changed = ic.Supplies;
+        }
+
         _link = new FakeLink(_wire);
         _board = new FakeBoard(Board);
+        Engine.Start(ref _board);
+        Board.Analog.Moves.Clear();
     }
 
     public BoardState Board { get; } = new();
@@ -94,7 +340,21 @@ internal sealed class Session
     public void Command(char command, params byte[] payload) =>
         Send([(byte)command, (byte)payload.Length, .. payload]);
 
-    public void Wait(int milliseconds) => Board.Milliseconds += milliseconds;
+    /// <summary>'O' with VDD and VPP in millivolts.</summary>
+    public void SetVoltages(int vddMillivolts, int vppMillivolts) =>
+        Command('O', [.. BitConverter.GetBytes(vddMillivolts), .. BitConverter.GetBytes(vppMillivolts)]);
+
+    public void Wait(int milliseconds) => Board.Nanoseconds += milliseconds * 1_000_000L;
+
+    /// <summary>Lets time pass with nothing from the PC, the engine polling once a millisecond.</summary>
+    public void Idle(int milliseconds)
+    {
+        for (var i = 0; i < milliseconds; i++)
+        {
+            Wait(1);
+            Engine.Poll(ref _link, ref _board);
+        }
+    }
 
     /// <summary>Every byte the board sent since the last call.</summary>
     public byte[] Output()
