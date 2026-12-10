@@ -50,6 +50,12 @@ namespace PadaukProgrammer;
 /// writes each in one go), so a pause means the bytes before it were the end of an old session or noise.
 /// </para>
 /// <para>
+/// A command that fails with an exception (a wrong pin, bus or index in the code: ChipSharp throws .NET's exceptions
+/// for them, and a chip with a heap catches them) never leaves the supplies up: <see cref="SafeState"/> switches
+/// everything off and releases the target's lines, then the PC gets an error frame. What a catch cannot cover: a stack
+/// overflow, a CPU fault, a hang; the board's LEDs stay lit while a supply is on, and the README says to unplug then.
+/// </para>
+/// <para>
 /// The engine keeps its state in static fields (one programmer per firmware): <see cref="Reset"/> starts it afresh.
 /// </para>
 /// </remarks>
@@ -117,7 +123,7 @@ public static class Engine
                 SuppliesOff(ref board);   // the PC went quiet (see the remarks)
             }
 
-            ServeRunMode(ref link, ref board);
+            ServeRunModeSafely(ref link, ref board);
             return;
         }
 
@@ -140,7 +146,7 @@ public static class Engine
             }
         }
 
-        ServeRunMode(ref link, ref board);
+        ServeRunModeSafely(ref link, ref board);
     }
 
     // run mode: the IC's speed found ("Connected @<baud> baud\n"), then its bytes, in 'D' frames
@@ -170,7 +176,87 @@ public static class Engine
         }
     }
 
+    // a command, run so that a failure (an exception: a pin, a bus, an index the code got wrong) can never leave the
+    // supplies up: everything is switched off and released first, then the PC gets an error frame
     private static void Run<TLink, TBoard>(byte command, ReadOnlySpan<byte> payload, ref TLink link, ref TBoard board)
+        where TLink : struct, IHostLink
+        where TBoard : struct, IBoard
+    {
+        try
+        {
+            Dispatch(command, payload, ref link, ref board);
+        }
+        catch (Exception)
+        {
+            SafeState(ref board);
+            SendError(ref link);
+        }
+    }
+
+    /// <summary>
+    /// Everything off and released, each step on its own so that one that fails does not keep the next from running:
+    /// run mode stopped, the counter closed, VDD and VPP off, the target's lines inputs, the LEDs off.
+    /// </summary>
+    public static void SafeState<TBoard>(ref TBoard board)
+        where TBoard : struct, IBoard
+    {
+        try
+        {
+            RunMode.Stop(ref board);
+        }
+        catch (Exception)
+        {
+        }
+
+        try
+        {
+            board.CounterClose();
+        }
+        catch (Exception)
+        {
+        }
+
+        try
+        {
+            Supplies.Off(ref board);
+        }
+        catch (Exception)
+        {
+        }
+
+        try
+        {
+            board.TargetLinesIdle();
+        }
+        catch (Exception)
+        {
+        }
+
+        try
+        {
+            board.SetLeds(0);
+        }
+        catch (Exception)
+        {
+        }
+    }
+
+    // run mode's share of the loop, made safe as a command is
+    private static void ServeRunModeSafely<TLink, TBoard>(ref TLink link, ref TBoard board)
+        where TLink : struct, IHostLink
+        where TBoard : struct, IBoard
+    {
+        try
+        {
+            ServeRunMode(ref link, ref board);
+        }
+        catch (Exception)
+        {
+            SafeState(ref board);
+        }
+    }
+
+    private static void Dispatch<TLink, TBoard>(byte command, ReadOnlySpan<byte> payload, ref TLink link, ref TBoard board)
         where TLink : struct, IHostLink
         where TBoard : struct, IBoard
     {
