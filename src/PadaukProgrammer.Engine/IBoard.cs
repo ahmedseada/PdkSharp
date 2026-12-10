@@ -2,11 +2,24 @@
 
 namespace PadaukProgrammer;
 
+/// <summary>The two supplies a programmer makes for the target: its VDD, and VPP on its PA5.</summary>
+public enum Supply
+{
+    Vdd,
+    Vpp,
+}
+
 /// <summary>
-/// What a programmer board has around its microcontroller, as the engine uses it. Step 1: the LEDs, the button and a
-/// millisecond count; later steps add the control voltages (VDD, VPP), their measurement, the target's lines and the
-/// pulse counter. A board implements it with a struct; the engine calls it through a generic constraint.
+/// What a programmer board has around its microcontroller, as the engine uses it: the LEDs, the button, a millisecond
+/// count, and (step 2) the two supplies, each a control output (a DAC, or PWM through a filter) into an op-amp stage
+/// whose output the board measures. Later steps add the target's lines and the pulse counter. A board implements it
+/// with a struct; the engine calls it through a generic constraint.
 /// </summary>
+/// <remarks>
+/// The engine regulates each supply itself (<see cref="Supplies"/>): it starts from the board's model (the step for a
+/// voltage, from <see cref="FullScaleMillivolts"/>), then corrects with what <see cref="MeasureMillivolts"/> reads. So
+/// the board only drives and measures; it never decides a voltage.
+/// </remarks>
 public interface IBoard
 {
     /// <summary>The minor part of the hardware number 'I' reports (9.n): which board this is.</summary>
@@ -20,4 +33,30 @@ public interface IBoard
 
     /// <summary>A count of milliseconds that goes up by one each millisecond (it may wrap around).</summary>
     int Milliseconds { get; }
+
+    // ---- the supplies (step 2) ----
+
+    /// <summary>How many steps a control output has: 256 for an 8-bit DAC (steps 0 to 255).</summary>
+    int ControlSteps { get; }
+
+    /// <summary>The stage's output at the highest step, as the board's design says (the model the regulation starts from).</summary>
+    int FullScaleMillivolts(Supply supply);
+
+    /// <summary>The most this board lets the engine set (a request above is refused).</summary>
+    int LimitMillivolts(Supply supply);
+
+    /// <summary>Sets the control output of <paramref name="supply"/> to <paramref name="step"/> (0 to ControlSteps - 1).</summary>
+    void SetControl(Supply supply, int step);
+
+    /// <summary>The stage's output, measured (through the board's divider and ADC), in millivolts.</summary>
+    int MeasureMillivolts(Supply supply);
+
+    /// <summary>What 'U' reports as the reference: the board's measurement reference, in millivolts (3300 on the ESP32).</summary>
+    int ReferenceMillivolts { get; }
+
+    /// <summary>How long a stage takes to settle after its control output changes, in microseconds.</summary>
+    int SettleMicroseconds { get; }
+
+    /// <summary>Waits <paramref name="microseconds"/>.</summary>
+    void DelayMicroseconds(int microseconds);
 }

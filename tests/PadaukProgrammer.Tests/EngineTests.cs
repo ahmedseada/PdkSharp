@@ -13,7 +13,7 @@ public sealed partial class EngineTests
     [GeneratedRegex(@"^FREE-PDK EASY PROG - HW:(\d+)\.(\d+) SW:(\d+)\.(\d+) PROTO:(\d+)\.(\d+)\n")]
     private static partial Regex VersionPattern();
 
-    private const string Version = "FREE-PDK EASY PROG - HW:9.1 SW:0.1 PROTO:1.3\n";
+    private const string Version = "FREE-PDK EASY PROG - HW:9.1 SW:0.2 PROTO:1.3\n";
 
     [Fact]
     public void I_answers_the_version_byte_for_byte()
@@ -39,7 +39,7 @@ public sealed partial class EngineTests
         var match = VersionPattern().Match(Encoding.ASCII.GetString(payload));
         Assert.True(match.Success, Encoding.ASCII.GetString(payload));
         Assert.Equal(("9", "1"), (match.Groups[1].Value, match.Groups[2].Value));
-        Assert.Equal(("0", "1"), (match.Groups[3].Value, match.Groups[4].Value));
+        Assert.Equal(("0", "2"), (match.Groups[3].Value, match.Groups[4].Value));
         Assert.Equal(("1", "3"), (match.Groups[5].Value, match.Groups[6].Value));
     }
 
@@ -77,7 +77,7 @@ public sealed partial class EngineTests
         session.Command('L');
 
         Assert.Equal(new byte[] { (byte)'E', 0, 0 }, session.Output());
-        Assert.Equal(-1, session.Board.Leds);
+        Assert.Equal(0, session.Board.Leds);   // as Engine.Start left them
     }
 
     [Theory]
@@ -110,8 +110,6 @@ public sealed partial class EngineTests
     [Theory]
     [InlineData('C', 16)]   // calibrate: easypdkprog says "Calibration failed"
     [InlineData('X', 4)]    // run the IC: "Could not start IC"
-    [InlineData('O', 8)]    // set voltages (free-pdk's test tool)
-    [InlineData('U', 0)]    // measure voltages (free-pdk's test tool)
     public void A_command_of_a_later_step_without_a_result_is_an_error(char command, int payloadLength)
     {
         var session = new Session();
@@ -206,7 +204,7 @@ public sealed partial class EngineTests
         session.Command('I');
 
         Assert.Equal(Version, Encoding.ASCII.GetString(session.Answer().Payload));
-        Assert.Equal(-1, session.Board.Leds);
+        Assert.Equal(0, session.Board.Leds);   // as Engine.Start left them
     }
 
     [Fact]
