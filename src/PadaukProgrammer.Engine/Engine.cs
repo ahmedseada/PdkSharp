@@ -33,8 +33,8 @@ namespace PadaukProgrammer;
 /// <para>
 /// Steps 1 to 3 answer 'I' (the version), 'L' (LEDs), 'B' (the button), 'S' and 'G' (the IC buffer), 'O' (set VDD
 /// and VPP, regulated: <see cref="Supplies"/>), 'U' (measure them), 'Q', and for the flash ICs 'P' (probe), 'R'
-/// (read), 'Z' (blank check), 'E' (erase), 'W' (write) and 'V' (verify) (<see cref="Padauk"/>); an OTP IC gets the
-/// result <see cref="Protocol.ErrorUnknown"/> ("FPDK_ERROR: unknown") until its step; 'C' (calibrate:
+/// (read), 'Z' (blank check), 'E' (erase: flash ICs only), 'W' (write) and 'V' (verify) for the flash and OTP ICs
+/// (<see cref="Padauk"/>; an OTP3_1 IC gets <see cref="Protocol.ErrorUnknown"/>, "FPDK_ERROR: unknown"); 'C' (calibrate:
 /// <see cref="Calibration"/>); 'X', 'Q' and 'D' (run mode: <see cref="RunMode"/>), 'D' never answered.
 /// </para>
 /// <para>

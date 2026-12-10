@@ -5,6 +5,28 @@
 
 namespace PadaukProgrammer.Tests;
 
+/// <summary>An IC in the socket, as the fake board's lines and supplies drive it.</summary>
+internal interface IFakeIc
+{
+    bool Drives { get; }
+
+    bool Data { get; }
+
+    bool Running { get; }
+
+    FakeCalibrationLoop? Loop { get; }
+
+    FakeSerial? Serial { get; }
+
+    void Supplies(double vdd, double vpp);
+
+    void Rising(TargetLines lines, long nanoseconds);
+
+    void Falling(long nanoseconds);
+
+    void Pa4Changed(bool level, long nanoseconds);
+}
+
 /// <summary>
 /// A flash Padauk IC (a PFS154 by default) in the socket, as its programming interface behaves:
 /// <list type="bullet">
@@ -22,7 +44,7 @@ namespace PadaukProgrammer.Tests;
 /// It drives the data line from the rising edge of the first bit it sends to the falling edge of its last one; the board
 /// records a contention when the programmer drives the line then.
 /// </summary>
-internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits = 14, int addressBits = 13)
+internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits = 14, int addressBits = 13) : IFakeIc
 {
     private enum Phase { Off, Running, Key, Answer, ReadAddress, ReadData, ReadTurn, WriteBits, WritePulses, WriteLast, Erase, Ignoring }
 
@@ -120,10 +142,14 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
         }
     }
 
-    public void Rising(bool? programmer, long nanoseconds)
+    public void Pa4Changed(bool level, long nanoseconds)
+    {
+    }
+
+    public void Rising(TargetLines lines, long nanoseconds)
     {
         _risingAt = nanoseconds;
-        var bit = programmer ?? false;
+        var bit = lines.DataIsOutput && lines.DataLevel;   // a flash IC takes its bits on PA6
         switch (_phase)
         {
             case Phase.Key:

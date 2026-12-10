@@ -25,8 +25,9 @@ namespace PadaukProgrammer;
 /// <summary>
 /// Talking to a Padauk IC in programming mode over its clock (ICPCK, PA3) and data (ICPDA, PA6) lines, as the Easy PDK
 /// does: enter (VPP, then VDD), send a command key, read the IC's id, then read, write or erase, and leave (VDD and VPP
-/// off). Step 3 has the flash ICs (FLASH_1: PFS154, PFS173; FLASH_2: PFS172); the OTP ICs answer
-/// <see cref="Protocol.ErrorUnknown"/> until a later step.
+/// off). The flash ICs (FLASH_1: PFS154, PFS173; FLASH_2: PFS172) and the one-time programmable ones (OTP1_2: PMS150C,
+/// PMS154B/C, MCU390; OTP2_2: PMS152, PMS171B, PMS131, PMS132; OTP2_1: PMS133/134). OTP3_1 (PMC251, PMS271), whose
+/// write the Easy PDK has not implemented either, answers <see cref="Protocol.ErrorUnknown"/>.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -35,6 +36,13 @@ namespace PadaukProgrammer;
 /// long as the code between two takes. Every bit sequence runs with the interrupts off (the board's
 /// <see cref="IBoard.InterruptsOff"/>): the protocol is synchronous, so an interrupt would only stretch a clock, but the
 /// write and erase pulses are timed, and a chip's microsecond delay is most exact with nothing to interrupt it.
+/// </para>
+/// <para>
+/// An OTP IC takes its data on PA4 and sends its own on PA6 (the programmer's PA6 an input all along); its key has no
+/// answer: its id comes out during the address bits of a write that is never executed (the frame is left before the
+/// clocks that would program it), so every command checks the id that way first, at the command's entry voltages. Its
+/// bits can only go from 1 to 0, once: it is never erased (<see cref="Erase"/> refuses it without powering it), and
+/// nothing is ever written twice or retried here: each 'W' writes each block once, as the PC asked.
 /// </para>
 /// <para>
 /// The supplies are set with <see cref="Supplies.Set"/>, regulated, and then held for the settle times the Easy PDK
@@ -56,6 +64,12 @@ public static class Padauk
 
     /// <summary>True for the flash types (0xF0-0xFF).</summary>
     public static bool IsFlash(byte type) => (type & 0xF0) == 0xF0;
+
+    /// <summary>True for the types this firmware programs: the flash ones and OTP1_2, OTP2_1, OTP2_2.</summary>
+    public static bool IsSupported(byte type) => IsFlash(type) || type is Otp1_2 or Otp2_1 or Otp2_2;
+
+    /// <summary>The OTP write's PA4 toggles while the clock is held high: 8 x (30 us high, 30 us low) per clock group.</summary>
+    public const int WritePulseOtp = 30;
 
     // ---- commands (the low nibble of the key) ----
 
@@ -81,6 +95,8 @@ public static class Padauk
     public const int ErasePulseFlash2 = 40000;
     public const int BetweenBlocks = 100;           // after each write block: the supplies recover
 
+    private static ReadOnlySpan<byte> OtpProbeOrder => [Otp1_2, Otp2_2, Otp2_1];
+
     /// <summary>The probe's voltages: low, so that any IC answers safely.</summary>
     public const int ProbeVpp = 4500;
     public const int ProbeVdd = 2000;
@@ -97,15 +113,37 @@ public static class Padauk
     public static uint Probe<TBoard>(ref TBoard board, out byte type)
         where TBoard : struct, IBoard
     {
+        // flash first (its read key's answer), then the OTP kinds (an aborted write's id, read as if their words had 16
+        // bits: easypdkprog shifts the response for the word width it finds), as the Easy PDK does; OTP3_1 is not tried
         type = 0;
-        var id = GetId(ref board, Flash, ProbeVpp, ProbeVdd);
-        if (id != 0 && id < Protocol.ErrorOperationVoltages)
+        var id = GetId(ref board, Flash, ProbeVpp, ProbeVdd, 16);
+        if (id == Protocol.ErrorVoltages)
         {
-            type = Flash;
+            return id;
         }
 
-        // the OTP ICs (an aborted write on PA4) come with their step
-        return id;
+        if (id != 0)
+        {
+            type = Flash;
+            return id;
+        }
+
+        foreach (var otp in OtpProbeOrder)
+        {
+            id = GetId(ref board, otp, ProbeVpp, ProbeVdd, 16);
+            if (id == Protocol.ErrorVoltages)
+            {
+                return id;
+            }
+
+            if ((id & 0xFFFF) != 0)
+            {
+                type = otp;
+                return id;
+            }
+        }
+
+        return 0;
     }
 
     /// <summary>'R': reads <paramref name="count"/> words from <paramref name="address"/> into <paramref name="words"/>.</summary>
@@ -113,18 +151,18 @@ public static class Padauk
         int addressBits, Span<byte> words, int dataBits, int count)
         where TBoard : struct, IBoard
     {
-        if (!IsFlash(type))
+        if (!IsSupported(type))
         {
             return Protocol.ErrorUnknown;
         }
 
-        var result = EnterForRead(ref board, icId, type, voltages);
+        var result = EnterForRead(ref board, icId, type, voltages, dataBits);
         if (result == icId)
         {
             for (var p = 0; p < count; p++)
             {
                 BinaryPrimitives.WriteUInt16LittleEndian(words.Slice(2 * p),
-                    (ushort)ReadWord(ref board, address + p, addressBits, dataBits));
+                    (ushort)ReadWord(ref board, type, address + p, addressBits, dataBits));
             }
         }
 
@@ -142,12 +180,12 @@ public static class Padauk
         int excludeEnd)
         where TBoard : struct, IBoard
     {
-        if (!IsFlash(type))
+        if (!IsSupported(type))
         {
             return Protocol.ErrorUnknown;
         }
 
-        var result = EnterForRead(ref board, icId, type, voltages);
+        var result = EnterForRead(ref board, icId, type, voltages, dataBits);
         if (result == icId)
         {
             var blank = (1 << dataBits) - 1;
@@ -161,7 +199,7 @@ public static class Padauk
                 if (p < excludeStart || p > excludeEnd)
                 {
                     var wanted = BinaryPrimitives.ReadUInt16LittleEndian(words.Slice(2 * p)) & blank;
-                    var read = ReadWord(ref board, address + p, addressBits, dataBits) & blank;
+                    var read = ReadWord(ref board, type, address + p, addressBits, dataBits) & blank;
                     if (wanted != read && wanted != blank)
                     {
                         result = Protocol.ErrorVerify;
@@ -180,12 +218,12 @@ public static class Padauk
         int dataBits, int count, bool skipFirst, int excludeStart, int excludeEnd)
         where TBoard : struct, IBoard
     {
-        if (!IsFlash(type))
+        if (!IsSupported(type))
         {
             return Protocol.ErrorUnknown;
         }
 
-        var result = EnterForRead(ref board, icId, type, voltages);
+        var result = EnterForRead(ref board, icId, type, voltages, dataBits);
         if (result == icId)
         {
             var blank = (1 << dataBits) - 1;
@@ -196,7 +234,7 @@ public static class Padauk
                     continue;
                 }
 
-                if ((p < excludeStart || p > excludeEnd) && ReadWord(ref board, p, addressBits, dataBits) != blank)
+                if ((p < excludeStart || p > excludeEnd) && ReadWord(ref board, type, p, addressBits, dataBits) != blank)
                 {
                     result = Protocol.ErrorNotBlank;
                     break;
@@ -273,9 +311,24 @@ public static class Padauk
             return Protocol.ErrorUnknown;
         }
 
-        if (!IsFlash(type))
+        if (!IsSupported(type))
         {
             return Protocol.ErrorUnknown;
+        }
+
+        // an OTP IC: its id first, from a write frame left before it executes (fpdk.c does the same)
+        if (!IsFlash(type))
+        {
+            var id = GetId(ref board, type, voltages.VppCommand, voltages.VddCommand, dataBits);
+            if (id == Protocol.ErrorVoltages)
+            {
+                return Protocol.ErrorVoltages;
+            }
+
+            if (icId != (id & 0xFFF))
+            {
+                return Protocol.ErrorWrongIc;
+            }
         }
 
         if (!Enter(ref board, type, voltages.VppCommand, voltages.VddCommand))
@@ -284,7 +337,7 @@ public static class Padauk
         }
 
         var response = SendCommand(ref board, type, CommandWrite);
-        if (icId != (response & 0xFFF))
+        if (IsFlash(type) && icId != (response & 0xFFF))
         {
             Leave(ref board, 0);
             return Protocol.ErrorWrongIc;
@@ -334,8 +387,10 @@ public static class Padauk
 
     // ---- entering, leaving, the key ----
 
-    // the IC's response to a read key at the given voltages (0 for none), the IC left afterwards
-    private static uint GetId<TBoard>(ref TBoard board, byte type, int vpp, int vdd)
+    // the IC's id at the given voltages (0 for none), the IC left afterwards: a flash IC's answer to the read key; an
+    // OTP IC's bits during a write frame of blank words to address 0 (2 words, or 1 for OTP2_1, then the address),
+    // left before the clocks that would execute it, so nothing is written
+    private static uint GetId<TBoard>(ref TBoard board, byte type, int vpp, int vdd, int dataBits)
         where TBoard : struct, IBoard
     {
         if (!Enter(ref board, type, vpp, vdd))
@@ -343,22 +398,49 @@ public static class Padauk
             return Protocol.ErrorVoltages;
         }
 
-        var id = SendCommand(ref board, type, CommandRead);
+        uint id;
+        if (IsFlash(type))
+        {
+            id = SendCommand(ref board, type, CommandRead);
+        }
+        else
+        {
+            SendCommand(ref board, type, CommandWrite);
+            var state = board.InterruptsOff();
+            id = ReceiveBits(ref board, (type == Otp2_1 ? dataBits : 2 * dataBits) + 12);
+            board.InterruptsRestore(state);
+        }
+
         Leave(ref board, 0);
         return id;
     }
 
-    // enters with the cmd pair, sends the read key, checks the id, sets the read pair: the IC's id, or an error code
-    private static ushort EnterForRead<TBoard>(ref TBoard board, ushort icId, byte type, Voltages voltages)
+    // checks an OTP IC's id first (its own entry), then enters with the cmd pair, sends the read key (a flash IC's answer
+    // is its id), sets the read pair: the IC's id, or an error code
+    private static ushort EnterForRead<TBoard>(ref TBoard board, ushort icId, byte type, Voltages voltages, int dataBits)
         where TBoard : struct, IBoard
     {
+        if (!IsFlash(type))
+        {
+            var id = GetId(ref board, type, voltages.VppCommand, voltages.VddCommand, dataBits);
+            if (id == Protocol.ErrorVoltages)
+            {
+                return Protocol.ErrorVoltages;
+            }
+
+            if (icId != (id & 0xFFF))
+            {
+                return Protocol.ErrorWrongIc;
+            }
+        }
+
         if (!Enter(ref board, type, voltages.VppCommand, voltages.VddCommand))
         {
             return Protocol.ErrorVoltages;
         }
 
         var response = SendCommand(ref board, type, type == Flash2 ? CommandReadFlash2 : CommandRead);
-        if (icId != (response & 0xFFF))
+        if (IsFlash(type) && icId != (response & 0xFFF))
         {
             return Protocol.ErrorWrongIc;
         }
@@ -415,6 +497,11 @@ public static class Padauk
         {
             board.DataOutput();
         }
+        else
+        {
+            board.DataInput();     // the IC sends on PA6
+            board.Pa4Output();     // and takes the programmer's bits on PA4
+        }
 
         return true;
     }
@@ -437,6 +524,14 @@ public static class Padauk
         where TBoard : struct, IBoard
     {
         var state = board.InterruptsOff();
+        if (!IsFlash(type))
+        {
+            // an OTP IC: the key on PA4 (OTP2_x's preamble is 0x5A5A5A5), no answer
+            SendBitsPa4(ref board, (type == Otp1_2 ? 0xA5A5A5A0u : 0x5A5A5A50u) | (uint)command, 32);
+            board.InterruptsRestore(state);
+            return 0;
+        }
+
         SendBits(ref board, 0xA5A5A5A0u | (uint)command, 32);
         board.DataInput();
         var response = ReceiveBits(ref board, type == Flash2 ? 17 : 16);
@@ -448,16 +543,27 @@ public static class Padauk
 
     // ---- words ----
 
-    // a flash read: the address out, the data line turned round, the first bit on a held clock, the rest, one more clock
-    internal static uint ReadWord<TBoard>(ref TBoard board, int address, int addressBits, int dataBits)
+    // a flash read: the address out, the data line turned round, the first bit on a held clock, the rest, one more
+    // clock; an OTP read: the address on PA4, the data on PA6
+    internal static uint ReadWord<TBoard>(ref TBoard board, byte type, int address, int addressBits, int dataBits)
         where TBoard : struct, IBoard
     {
         var state = board.InterruptsOff();
+        uint data;
+        if (!IsFlash(type))
+        {
+            // an OTP IC: the address on PA4, the data straight after it on PA6
+            SendBitsPa4(ref board, (uint)address, addressBits);
+            data = ReceiveBits(ref board, dataBits);
+            board.InterruptsRestore(state);
+            return data;
+        }
+
         SendBits(ref board, (uint)address, addressBits);
         board.DataInput();
         board.ClockWrite(true);
         board.DelayMicroseconds(FirstReadBitDelay);
-        var data = ReceiveBits(ref board, dataBits);
+        data = ReceiveBits(ref board, dataBits);
         board.DataOutput();
         Clock(ref board);
         board.InterruptsRestore(state);
@@ -471,6 +577,40 @@ public static class Padauk
         where TBoard : struct, IBoard
     {
         var state = board.InterruptsOff();
+        if (!IsFlash(type))
+        {
+            // an OTP block: the words, then the address, on PA4; one clock; then the clock held high while PA4 toggles
+            // (the write), one more clock
+            for (var w = 0; w < block.Length; w++)
+            {
+                SendBitsPa4(ref board, block[w], dataBits);
+            }
+
+            SendBitsPa4(ref board, (uint)address, addressBits);
+            Clock(ref board);
+            board.DelayMicroseconds(4);
+            for (var g = 0; g < clockGroups; g++)
+            {
+                board.ClockWrite(true);
+                for (var c = 0; c < clocksPerGroup; c++)
+                {
+                    board.Pa4Write(true);
+                    board.DelayMicroseconds(WritePulseOtp);
+                    board.Pa4Write(false);
+                    board.DelayMicroseconds(WritePulseOtp);
+                }
+
+                board.ClockWrite(false);
+                board.DelayMicroseconds(4);
+                Clock(ref board);
+                board.DelayMicroseconds(4);
+            }
+
+            board.DelayMicroseconds(25);
+            board.InterruptsRestore(state);
+            return;
+        }
+
         if (type == Flash2)
         {
             SendBits(ref board, (uint)address, addressBits);
@@ -550,6 +690,19 @@ public static class Padauk
             board.DataWrite(((value >> bit) & 1) != 0);
             Clock(ref board);
         }
+    }
+
+    // the low `count` bits of `value` on PA4 (an OTP IC's input), MSB first, then PA4 low
+    private static void SendBitsPa4<TBoard>(ref TBoard board, uint value, int count)
+        where TBoard : struct, IBoard
+    {
+        for (var bit = count - 1; bit >= 0; bit--)
+        {
+            board.Pa4Write(((value >> bit) & 1) != 0);
+            Clock(ref board);
+        }
+
+        board.Pa4Write(false);
     }
 
     // `count` bits from the IC, MSB first, each read while the clock is high

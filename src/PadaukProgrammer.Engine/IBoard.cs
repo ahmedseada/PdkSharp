@@ -92,6 +92,14 @@ public interface IBoard
     /// <summary>Turns them back as they were before <see cref="InterruptsOff"/>.</summary>
     void InterruptsRestore(int state);
 
+    // ---- PA4 as an OTP IC's data input (step 6) ----
+
+    /// <summary>PA4 an output, low.</summary>
+    void Pa4Output();
+
+    /// <summary>Drives PA4 high or low (it is an output).</summary>
+    void Pa4Write(bool high);
+
     // ---- calibration (step 4): PA3 counted, PA4 gated in step with it, PA0 read ----
 
     /// <summary>PA3 an input whose rising edges the board counts (the IC drives it in its calibration loop).</summary>

@@ -29,7 +29,7 @@ var state = Interrupts.Off();
 Pin.Write(4, true);
 for (var w = 0; w < Words; w++)
 {
-    Padauk.ReadWord(ref board, w, 13, 14);
+    Padauk.ReadWord(ref board, Padauk.Flash1, w, 13, 14);
 }
 
 Pin.Write(4, false);
@@ -96,6 +96,8 @@ internal struct BenchBoard : IBoard
     public readonly bool CounterGate(int periods, int timeoutMicroseconds) => false;
     public readonly void CounterClose() { }
     public readonly bool Pa0Read() => false;
+    public readonly void Pa4Output() { }
+    public readonly void Pa4Write(bool high) { }
     public readonly int TargetLowPulse(int timeoutMicroseconds) => 0;
     public readonly void TargetUartOpen(int baud) { }
     public readonly int TargetUartRead(Span<byte> buffer) => 0;

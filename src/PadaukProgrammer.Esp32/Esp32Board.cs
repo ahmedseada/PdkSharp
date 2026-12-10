@@ -136,6 +136,14 @@ internal struct Esp32Board : IBoard
 
     public readonly bool DataRead() => Pin.Read(Pins.TargetData);
 
+    public readonly void Pa4Output()
+    {
+        Pin.Write(Pins.TargetPa4, false);
+        Pin.Output(Pins.TargetPa4);
+    }
+
+    public readonly void Pa4Write(bool high) => Pin.Write(Pins.TargetPa4, high);
+
     public readonly int InterruptsOff() => Interrupts.Off();
 
     public readonly void InterruptsRestore(int state) => Interrupts.Restore(state);

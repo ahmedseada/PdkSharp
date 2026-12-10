@@ -14,14 +14,14 @@ $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "pdklink.ps1")
 
 if ($SelfTest) {
-    $version = [Text.Encoding]::ASCII.GetBytes("FREE-PDK EASY PROG - HW:9.1 SW:0.5 PROTO:1.3`n")
+    $version = [Text.Encoding]::ASCII.GetBytes("FREE-PDK EASY PROG - HW:9.1 SW:0.6 PROTO:1.3`n")
     $fake = New-FakeProgrammerPort ((New-ProgrammerAnswer 'A' $version) + (New-ProgrammerAnswer 'A') + (New-ProgrammerAnswer 'A' ([byte[]](1))))
     $i = Get-ProgrammerVersion $fake
     $l = Invoke-ProgrammerCommand $fake 'L' ([byte[]](5))
     $b = Invoke-ProgrammerCommand $fake 'B'
     $sent = ($fake.Written | ForEach-Object { $_.ToString("X2") }) -join " "
     if ($sent -ne "49 00 4C 01 05 42 00") { throw "sent $sent" }
-    if ($i -notmatch '^FREE-PDK EASY PROG - HW:9\.1 SW:0\.5 PROTO:1\.3$') { throw "version: $i" }
+    if ($i -notmatch '^FREE-PDK EASY PROG - HW:9\.1 SW:0\.6 PROTO:1\.3$') { throw "version: $i" }
     if ($l.Type -ne 'A' -or $l.Payload.Length -ne 0) { throw "L" }
     if ($b.Type -ne 'A' -or $b.Payload.Length -ne 1 -or $b.Payload[0] -ne 1) { throw "B" }
     Write-Host "self-test OK: frames out 49 00 / 4C 01 05 / 42 00, answers read back"

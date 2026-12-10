@@ -314,15 +314,15 @@ public sealed class PadaukTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void An_OTP_type_is_not_yet_supported_and_nothing_is_powered()
+    public void An_OTP_type_with_a_flash_IC_in_the_socket_is_another_IC()
     {
         var session = WithPfs154(out var ic);
 
         session.Command('R', EasyPdkProg.Read(type: 0x12));   // OTP1_2, a PMS150C
 
-        Assert.Equal(Protocol.ErrorUnknown, Result(session.Answer()));
-        Assert.Empty(ic.Entries);
-        Assert.InRange(session.Board.Analog.Highest[(int)Supply.Vpp], 0, 0.01);
+        Assert.Equal(Protocol.ErrorWrongIc, Result(session.Answer()));
+        Assert.Empty(ic.Commands);   // the OTP key goes on PA4: the PFS154 never sees a key
+        AssertLeftSafe(session);
     }
 
     [Theory]

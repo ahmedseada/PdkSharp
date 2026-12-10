@@ -159,11 +159,15 @@ internal sealed class TargetLines
 
     public bool DataLevel { get; set; }
 
-    public FakePadauk? Ic { get; set; }
+    public bool Pa4IsOutput { get; set; }
+
+    public bool Pa4Level { get; set; }
+
+    public IFakeIc? Ic { get; set; }
 
     public List<string> Contentions { get; } = [];
 
-    public bool Idle => !ClockIsOutput && !DataIsOutput;
+    public bool Idle => !ClockIsOutput && !DataIsOutput && !Pa4IsOutput;
 
     public void CheckContention(string where)
     {
@@ -207,6 +211,7 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
         var lines = state.Lines;
         lines.DataIsOutput = false;
         lines.ClockIsOutput = false;
+        lines.Pa4IsOutput = false;
         state.UartOpen = false;   // Pin.Input on its pins takes them back
         if (lines.ClockHigh)
         {
@@ -235,7 +240,7 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
         lines.ClockHigh = high;
         if (high)
         {
-            lines.Ic?.Rising(lines.DataIsOutput ? lines.DataLevel : null, state.Nanoseconds);
+            lines.Ic?.Rising(lines, state.Nanoseconds);
             lines.CheckContention("a rising clock edge");
         }
         else
@@ -271,6 +276,25 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
         Call();
         var lines = state.Lines;
         return lines.DataIsOutput ? lines.DataLevel : lines.Ic is { Drives: true } ic && ic.Data;   // else the pull-down
+    }
+
+    public void Pa4Output()
+    {
+        Call();
+        state.Lines.Pa4IsOutput = true;
+        state.Lines.Pa4Level = false;
+    }
+
+    public void Pa4Write(bool high)
+    {
+        Call();
+        var lines = state.Lines;
+        Assert.True(lines.Pa4IsOutput, "PA4 written while it is not an output");
+        if (high != lines.Pa4Level)
+        {
+            lines.Pa4Level = high;
+            lines.Ic?.Pa4Changed(high, state.Nanoseconds);
+        }
     }
 
     public int InterruptsOff()
@@ -383,7 +407,7 @@ internal sealed class Session
     private FakeLink _link;
     private FakeBoard _board;
 
-    public Session(Action<AnalogStage>? analog = null, FakePadauk? ic = null)
+    public Session(Action<AnalogStage>? analog = null, IFakeIc? ic = null)
     {
         analog?.Invoke(Board.Analog);
         if (ic is not null)
