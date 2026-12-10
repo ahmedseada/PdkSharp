@@ -1,0 +1,12 @@
+# build output
+bin/
+obj/
+artifacts/
+chipsharp-output/
+TestResults/
+# the local chipsharp tool and chipsim (tools/setup-chipsharp.ps1)
+.tools/
+# editors
+.vs/
+.vscode/
+*.user

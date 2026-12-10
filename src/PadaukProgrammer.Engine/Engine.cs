@@ -1,0 +1,292 @@
+// Padauk programmer: a firmware for Padauk microcontroller programmers built with ChipSharp.
+// Copyright (C) 2026 Ahmed Seada
+//
+// The framing, the command handling and the IC buffer follow free-pdk's Easy PDK programmer firmware
+// (easy-pdk-programmer-software, Firmware/source/Src/fpdkusb.c, Copyright (C) 2019-2020 freepdk,
+// https://free-pdk.github.io), so that easypdkprog drives this programmer as it drives an Easy PDK.
+//
+// This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+// License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later
+// version. This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the
+// implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more
+// details. You should have received a copy of the GNU General Public License along with this program. If not, see
+// <https://www.gnu.org/licenses/>.
+
+using System;
+using System.Buffers.Binary;
+
+namespace PadaukProgrammer;
+
+/// <summary>
+/// The programmer's engine, the same on every board: it collects the PC's frames from the link, runs each command and
+/// answers it. A board's firmware calls <see cref="Poll"/> in its main loop, with its link and its board as structs:
+/// <code>
+/// var link = new UartLink();
+/// var board = new Esp32Board();
+/// while (true)
+/// {
+///     Engine.Poll(ref link, ref board);
+/// }
+/// </code>
+/// </summary>
+/// <remarks>
+/// <para>
+/// Step 1 answers 'I' (the version), 'L' (LEDs), 'B' (the button), 'S' and 'G' (the IC buffer) and 'Q'. The IC
+/// commands of later steps get the answers easypdkprog reports cleanly as a failure: 'P', 'Z', 'E', 'R', 'W' and 'V'
+/// an ack whose result is <see cref="Protocol.ErrorUnknown"/> ("FPDK_ERROR: unknown"), 'C', 'X', 'O' and 'U' an
+/// <see cref="Protocol.Error"/> frame ("Calibration failed", "Could not start IC"); 'D' is never answered.
+/// </para>
+/// <para>
+/// A frame is complete when its <c>2 + length</c> bytes have come. The Easy PDK, a USB device, clears a half-received
+/// frame when the PC opens or closes its port (DTR); a programmer behind a UART bridge cannot see that, so a frame left
+/// unfinished for <see cref="ResyncMilliseconds"/> is dropped instead: a PC never pauses inside a frame (easypdkprog
+/// writes each in one go), so a pause means the bytes before it were the end of an old session or noise.
+/// </para>
+/// <para>
+/// The engine keeps its state in static fields (one programmer per firmware): <see cref="Reset"/> starts it afresh.
+/// </para>
+/// </remarks>
+public static class Engine
+{
+    /// <summary>How long a frame may stay unfinished before its bytes are dropped (see the remarks).</summary>
+    public const int ResyncMilliseconds = 25;
+
+    // the longest frame: command, length, 255 bytes of payload
+    private const int FrameCapacity = 2 + 255;
+
+    private static readonly byte[] Frame = new byte[FrameCapacity];
+    private static int _received;      // bytes of the frame received so far
+    private static int _lastByteAt;    // when the last bytes came (the board's milliseconds)
+
+    // the IC buffer: 0x1000 words, which 'S' and 'G' address by byte (the words little-endian)
+    private static readonly byte[] IcBuffer = new byte[Protocol.BufferBytes];
+
+    /// <summary>The IC buffer (what 'S' wrote), for the tests and the IC commands of later steps.</summary>
+    public static ReadOnlySpan<byte> Buffer => IcBuffer;
+
+    /// <summary>Drops any half-received frame and fills the IC buffer with 0xFF, as at start-up.</summary>
+    public static void Reset()
+    {
+        _received = 0;
+        _lastByteAt = 0;
+        new Span<byte>(IcBuffer).Fill(0xFF);
+    }
+
+    /// <summary>
+    /// Takes the bytes that have arrived on <paramref name="link"/> and runs each frame they complete, answering it on
+    /// the link. Returns at once when nothing has arrived.
+    /// </summary>
+    public static void Poll<TLink, TBoard>(ref TLink link, ref TBoard board)
+        where TLink : struct, IHostLink
+        where TBoard : struct, IBoard
+    {
+        Span<byte> chunk = stackalloc byte[64];
+        var count = link.Read(chunk);
+        if (count <= 0)
+        {
+            return;
+        }
+
+        var now = board.Milliseconds;
+        if (_received > 0 && now - _lastByteAt > ResyncMilliseconds)
+        {
+            _received = 0;   // a frame left unfinished: a new session (see the remarks)
+        }
+
+        _lastByteAt = now;
+        for (var i = 0; i < count; i++)
+        {
+            Frame[_received] = chunk[i];
+            _received++;
+            if (_received >= 2 && _received == 2 + Frame[1])
+            {
+                var length = (int)Frame[1];
+                _received = 0;
+                Run(Frame[0], new ReadOnlySpan<byte>(Frame, 2, length), ref link, ref board);
+            }
+        }
+    }
+
+    private static void Run<TLink, TBoard>(byte command, ReadOnlySpan<byte> payload, ref TLink link, ref TBoard board)
+        where TLink : struct, IHostLink
+        where TBoard : struct, IBoard
+    {
+        switch (command)
+        {
+            case Protocol.GetVersion:
+                SendVersion(ref link, board.HardwareMinor);
+                break;
+
+            case Protocol.SetLeds:
+                if (payload.Length < 1)
+                {
+                    SendError(ref link);
+                    break;
+                }
+
+                board.SetLeds(payload[0]);
+                Send(ref link, Protocol.Ack, ReadOnlySpan<byte>.Empty);
+                break;
+
+            case Protocol.GetButton:
+            {
+                Span<byte> pressed = stackalloc byte[1];
+                pressed[0] = board.ButtonPressed() ? (byte)1 : (byte)0;
+                Send(ref link, Protocol.Ack, pressed);
+                break;
+            }
+
+            case Protocol.SetBuffer:
+                SetBuffer(payload, ref link);
+                break;
+
+            case Protocol.GetBuffer:
+                GetBuffer(payload, ref link);
+                break;
+
+            case Protocol.ProbeIc:
+            {
+                // four u32: the response (here the error "unknown"), the VPP and VDD used (none) and the IC type (none)
+                Span<byte> result = stackalloc byte[16];
+                result.Clear();
+                BinaryPrimitives.WriteUInt32LittleEndian(result, Protocol.ErrorUnknown);
+                Send(ref link, Protocol.Ack, result);
+                break;
+            }
+
+            case Protocol.BlankCheckIc:
+            case Protocol.EraseIc:
+            case Protocol.ReadIc:
+            case Protocol.WriteIc:
+            case Protocol.VerifyIc:
+            {
+                // not in this step: the u16 result "unknown", which easypdkprog prints as "FPDK_ERROR: unknown"
+                Span<byte> result = stackalloc byte[2];
+                BinaryPrimitives.WriteUInt16LittleEndian(result, Protocol.ErrorUnknown);
+                Send(ref link, Protocol.Ack, result);
+                break;
+            }
+
+            case Protocol.StopIc:
+                // nothing runs yet, so nothing to stop
+                Send(ref link, Protocol.Ack, ReadOnlySpan<byte>.Empty);
+                break;
+
+            case Protocol.DebugDataCommand:
+                // bytes for a running IC's serial port: none runs yet; the PC expects no answer
+                break;
+
+            default:
+                // 'C', 'X', 'O', 'U' (not in this step) and every unknown command
+                SendError(ref link);
+                break;
+        }
+    }
+
+    // 'S': a u16 byte offset, then the bytes, all inside the buffer
+    private static void SetBuffer<TLink>(ReadOnlySpan<byte> payload, ref TLink link)
+        where TLink : struct, IHostLink
+    {
+        if (payload.Length < 2)
+        {
+            SendError(ref link);
+            return;
+        }
+
+        int offset = BinaryPrimitives.ReadUInt16LittleEndian(payload);
+        var data = payload.Slice(2);
+        if (offset + data.Length > IcBuffer.Length)
+        {
+            SendError(ref link);
+            return;
+        }
+
+        data.CopyTo(new Span<byte>(IcBuffer, offset, data.Length));
+        Send(ref link, Protocol.Ack, ReadOnlySpan<byte>.Empty);
+    }
+
+    // 'G': a u16 byte offset and a u16 count, inside the buffer; answers the bytes
+    private static void GetBuffer<TLink>(ReadOnlySpan<byte> payload, ref TLink link)
+        where TLink : struct, IHostLink
+    {
+        if (payload.Length < 4)
+        {
+            SendError(ref link);
+            return;
+        }
+
+        int offset = BinaryPrimitives.ReadUInt16LittleEndian(payload);
+        int count = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(2));
+        if (offset + count > IcBuffer.Length)
+        {
+            SendError(ref link);
+            return;
+        }
+
+        Send(ref link, Protocol.Ack, new ReadOnlySpan<byte>(IcBuffer, offset, count));
+    }
+
+    // 'I': "FREE-PDK EASY PROG - HW:9.<board> SW:0.1 PROTO:1.3\n", the text easypdkprog parses (it needs PROTO 1.3)
+    private static void SendVersion<TLink>(ref TLink link, int hardwareMinor)
+        where TLink : struct, IHostLink
+    {
+        Span<byte> text = stackalloc byte[64];
+        var length = 0;
+        length = Append(text, length, "FREE-PDK EASY PROG - HW:"u8);
+        length = AppendNumber(text, length, Protocol.HardwareMajor);
+        text[length++] = (byte)'.';
+        length = AppendNumber(text, length, hardwareMinor);
+        length = Append(text, length, " SW:"u8);
+        length = AppendNumber(text, length, Protocol.SoftwareMajor);
+        text[length++] = (byte)'.';
+        length = AppendNumber(text, length, Protocol.SoftwareMinor);
+        length = Append(text, length, " PROTO:"u8);
+        length = AppendNumber(text, length, Protocol.ProtocolMajor);
+        text[length++] = (byte)'.';
+        length = AppendNumber(text, length, Protocol.ProtocolMinor);
+        text[length++] = (byte)'\n';
+        Send(ref link, Protocol.Ack, text.Slice(0, length));
+    }
+
+    private static int Append(Span<byte> text, int length, ReadOnlySpan<byte> part)
+    {
+        part.CopyTo(text.Slice(length));
+        return length + part.Length;
+    }
+
+    // a number from 0 to 999 in decimal
+    private static int AppendNumber(Span<byte> text, int length, int number)
+    {
+        if (number >= 100)
+        {
+            text[length++] = (byte)('0' + number / 100);
+        }
+
+        if (number >= 10)
+        {
+            text[length++] = (byte)('0' + number / 10 % 10);
+        }
+
+        text[length++] = (byte)('0' + number % 10);
+        return length;
+    }
+
+    private static void SendError<TLink>(ref TLink link)
+        where TLink : struct, IHostLink =>
+        Send(ref link, Protocol.Error, ReadOnlySpan<byte>.Empty);
+
+    // an answer: its type, its length (two bytes, low first) and its payload
+    private static void Send<TLink>(ref TLink link, byte type, ReadOnlySpan<byte> payload)
+        where TLink : struct, IHostLink
+    {
+        Span<byte> header = stackalloc byte[3];
+        header[0] = type;
+        header[1] = (byte)payload.Length;
+        header[2] = (byte)(payload.Length >> 8);
+        link.Write(header);
+        if (payload.Length > 0)
+        {
+            link.Write(payload);
+        }
+    }
+}
