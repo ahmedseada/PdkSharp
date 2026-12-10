@@ -2,6 +2,8 @@
   <Folder Name="/src/">
     <Project Path="src/PadaukProgrammer.Engine/PadaukProgrammer.Engine.csproj" />
     <Project Path="src/PadaukProgrammer.Esp32/PadaukProgrammer.Esp32.csproj" />
+    <Project Path="src/PadaukProgrammer.Pico/PadaukProgrammer.Pico.csproj" />
+    <Project Path="src/PadaukProgrammer.Rp2350Zero/PadaukProgrammer.Rp2350Zero.csproj" />
   </Folder>
   <Folder Name="/tools/">
     <Project Path="tools/bench/PadaukProgrammer.Bench.csproj" />

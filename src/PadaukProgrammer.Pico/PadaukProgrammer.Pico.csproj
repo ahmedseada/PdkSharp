@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The programmer on a Raspberry Pi Pico or a Type-C clone of it (RP2040; ChipSharp targets pico-usb, or pico with
+       -p:Link=uart). tools\build.ps1 -Board pico builds it. -->
+  <PropertyGroup>
+    <RootNamespace>PadaukProgrammer.Rp2</RootNamespace>
+  </PropertyGroup>
+  <Import Project="..\PadaukProgrammer.Rp2\Rp2Board.props" />
+</Project>

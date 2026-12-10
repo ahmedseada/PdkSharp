@@ -26,7 +26,8 @@ namespace PadaukProgrammer;
 /// </para>
 /// <list type="number">
 /// <item>It starts at the board's model's step for <see cref="StartPercent"/> % of the voltage, waits the board's settle
-/// time and measures.</item>
+/// time and measures, and again half a settle time later until two measurements agree (a stage slower than the board
+/// says is waited for: read too early, it would look low and push the next step past the request).</item>
 /// <item>Then it moves up by <see cref="ApproachPercent"/> % of the distance left (at least one step), with the volts per
 /// step it has seen so far, until less than one step is left; a measurement above the request moves it down again.</item>
 /// <item>It never goes past the model's step for <see cref="CapPercent"/> % of the request: a supply that does not get
@@ -56,8 +57,12 @@ public static class Supplies
     /// <summary>The most moves before the regulation gives up.</summary>
     public const int MaxMoves = 16;
 
+    /// <summary>How much longer than the board's settle time a move may wait for two measurements to agree (times the settle time).</summary>
+    public const int MaxSettleFactor = 8;
+
     private static int _vddStep;
     private static int _vppStep;
+    private static int _learnedSettle;   // the settle time the measurements showed the stages need, when longer than the board says
 
     /// <summary>True while either supply's control output is above 0.</summary>
     public static bool On => _vddStep != 0 || _vppStep != 0;
@@ -96,6 +101,7 @@ public static class Supplies
         var fullScale = board.FullScaleMillivolts(supply);
         var modelSlope = fullScale * 100 / top;   // the model's millivolts per step, times 100
         var slope = modelSlope;
+        var close = board.SenseToleranceMillivolts * 100;   // closer than this the measurement cannot tell
         var cap = Math.Min(top, StepFor(millivolts * CapPercent / 100, top, fullScale) + 1);
         var step = Math.Min(cap, StepFor(millivolts * StartPercent / 100, top, fullScale));
 
@@ -121,9 +127,9 @@ public static class Supplies
             }
 
             var left = millivolts - measured;
-            if (left * 100 < slope)
+            if (left * 100 < Math.Max(slope, close))
             {
-                return true;   // less than one step below: the highest step that is not above
+                return true;   // less than one step (or than the measurement can tell) below: not above, as close as can be
             }
 
             if (step >= cap)
@@ -144,7 +150,7 @@ public static class Supplies
             }
         }
 
-        return measured <= millivolts && (millivolts - measured) * 100 < 2 * slope;
+        return measured <= millivolts && (millivolts - measured) * 100 < 2 * Math.Max(slope, close);
     }
 
     /// <summary>The supply's output, measured, in millivolts (0 for a reading below 0).</summary>
@@ -156,12 +162,40 @@ public static class Supplies
     private static int StepFor(int millivolts, int top, int fullScale) =>
         (int)Math.Min(top, ((long)millivolts * top + fullScale / 2) / fullScale);
 
+    // a step set, then the settle time, then measured until two measurements half a settle time apart agree (within the
+    // measurement's tolerance), at most MaxSettleFactor of the board's settle times more: a stage slower than the board
+    // says is waited for instead of being read too early (which would push the next step past the request), and from
+    // then on every move waits as long as that stage took
     private static int Move<TBoard>(ref TBoard board, Supply supply, int step)
         where TBoard : struct, IBoard
     {
         Apply(ref board, supply, step);
-        board.DelayMicroseconds(board.SettleMicroseconds);
-        return Measure(ref board, supply);
+        var boardSettle = Math.Max(board.SettleMicroseconds, 2);
+        var settle = Math.Max(boardSettle, _learnedSettle);
+        board.DelayMicroseconds(settle);
+        var measured = Measure(ref board, supply);
+        var tolerance = Math.Max(board.SenseToleranceMillivolts, 1);
+        var waited = 0;
+        while (waited < MaxSettleFactor * boardSettle)
+        {
+            board.DelayMicroseconds(settle / 2);
+            waited += settle / 2;
+            var again = Measure(ref board, supply);
+            var moved = again - measured;
+            measured = again;
+            if (moved <= tolerance && moved >= -tolerance)
+            {
+                break;
+            }
+        }
+
+        if (waited > settle / 2)
+        {
+            // it was still moving after the settle time: the stage takes longer, so wait that long from now on
+            _learnedSettle = Math.Min(settle + waited, MaxSettleFactor * boardSettle);
+        }
+
+        return measured;
     }
 
     private static void Apply<TBoard>(ref TBoard board, Supply supply, int step)
@@ -185,5 +219,6 @@ public static class Supplies
     {
         _vddStep = 0;
         _vppStep = 0;
+        _learnedSettle = 0;
     }
 }

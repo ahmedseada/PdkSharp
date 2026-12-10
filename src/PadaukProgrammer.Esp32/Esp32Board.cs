@@ -102,6 +102,9 @@ internal struct Esp32Board : IBoard
     // the DAC, the LM358 (0.3 V/us) with 100 nF on its output, and the divider into the ADC's sampling: 2 ms is ample
     public readonly int SettleMicroseconds => 2000;
 
+    // ADC1 at 12 dB, 16 readings averaged, times the divider's 6: about 10 mV apart for a settled supply
+    public readonly int SenseToleranceMillivolts => 10;
+
     public readonly void DelayMicroseconds(int microseconds) => Timing.DelayMicroseconds(microseconds);
 
     // ---- the target's lines ----

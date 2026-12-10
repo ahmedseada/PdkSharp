@@ -108,9 +108,9 @@ public static class Protocol
     /// </summary>
     public const int HardwareMajor = 9;
 
-    /// <summary>This firmware's version: 0.n at step n (0.6: the link, the supplies, the flash and OTP ICs, calibration, run mode).</summary>
+    /// <summary>This firmware's version: 0.n at step n (0.7: steps 1-6 and the RP2040/RP2350 hosts, the PWM stages' regulation).</summary>
     public const int SoftwareMajor = 0;
-    public const int SoftwareMinor = 6;
+    public const int SoftwareMinor = 7;
 
     /// <summary>The IC buffer's size in bytes: 0x1000 words of 16 bits, as the Easy PDK's.</summary>
     public const int BufferBytes = 0x2000;

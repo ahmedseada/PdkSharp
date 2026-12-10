@@ -74,12 +74,22 @@ internal sealed class AnalogStage
 
     public int[] Step { get; } = new int[2];
 
+    /// <summary>The stage's time constant (an RC filter's), in microseconds; 0: it follows its control at once (a DAC).</summary>
+    public double LagMicroseconds { get; set; }
+
+    /// <summary>The board's clock, for the lag (the fake board sets it).</summary>
+    public Func<long>? Now { get; set; }
+
+    private readonly double[] _from = new double[2];   // where each output was when its control last changed
+    private readonly long[] _since = new long[2];       // and when
+
     /// <summary>The highest true output each supply has had, in volts.</summary>
     public double[] Highest { get; } = new double[2];
 
     public List<(Supply Supply, int Step)> Moves { get; } = [];
 
-    public double TrueVolts(Supply supply)
+    // where the output goes at the present step
+    private double Settled(Supply supply)
     {
         if (SupplyVolts <= 0)
         {
@@ -91,12 +101,26 @@ internal sealed class AnalogStage
         return Math.Min(SupplyVolts - HeadroomVolts, Math.Max(FloorVolts, ideal));
     }
 
+    public double TrueVolts(Supply supply)
+    {
+        var target = Settled(supply);
+        if (LagMicroseconds <= 0 || Now is null)
+        {
+            return target;
+        }
+
+        var elapsed = (Now() - _since[(int)supply]) / 1000.0;
+        return target + (_from[(int)supply] - target) * Math.Exp(-elapsed / LagMicroseconds);
+    }
+
     /// <summary>Told each time a supply changes (the fake target in the socket), with the true VDD and VPP.</summary>
     public Action<double, double>? Changed { get; set; }
 
     public void Set(Supply supply, int step)
     {
         Assert.InRange(step, 0, Steps - 1);
+        _from[(int)supply] = TrueVolts(supply);
+        _since[(int)supply] = Now?.Invoke() ?? 0;
         Step[(int)supply] = step;
         Moves.Add((supply, step));
         Highest[(int)supply] = Math.Max(Highest[(int)supply], TrueVolts(supply));
@@ -131,6 +155,11 @@ internal sealed class BoardState
     public long LineCallNanoseconds { get; set; }
 
     public AnalogStage Analog { get; } = new();
+
+    /// <summary>What the board says its stages take to settle (the ESP32's DAC stage: 1 ms here).</summary>
+    public int SettleMicroseconds { get; set; } = 1000;
+
+    public int SenseToleranceMillivolts { get; set; } = 5;
 
     public TargetLines Lines { get; } = new();
 
@@ -219,7 +248,9 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
 
     public int ReferenceMillivolts => 3300;
 
-    public int SettleMicroseconds => 1000;
+    public int SettleMicroseconds => state.SettleMicroseconds;
+
+    public int SenseToleranceMillivolts => state.SenseToleranceMillivolts;
 
     public void DelayMicroseconds(int microseconds) => state.Nanoseconds += microseconds * 1000L;
 
@@ -430,6 +461,7 @@ internal sealed class Session
 
     public Session(Action<AnalogStage>? analog = null, IFakeIc? ic = null)
     {
+        Board.Analog.Now = () => Board.Nanoseconds;
         analog?.Invoke(Board.Analog);
         if (ic is not null)
         {

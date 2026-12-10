@@ -1,0 +1,18 @@
+<Project>
+  <!-- What the RP2040 and RP2350 board projects share: the engine, ChipSharp.Hardware, the board layer's sources, and two
+       choices: the PC's link (-p:Link=usb, the default: the chip's own USB, for the -usb targets; -p:Link=uart: UART0
+       through an adapter) and the measurement (-p:Sense=adc, the default: the chip's ADC; -p:Sense=ads1115). -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <Link Condition="'$(Link)' == ''">usb</Link>
+    <Sense Condition="'$(Sense)' == ''">adc</Sense>
+    <DefineConstants Condition="'$(Link)' == 'usb'">$(DefineConstants);USB_LINK</DefineConstants>
+    <DefineConstants Condition="'$(Sense)' == 'ads1115'">$(DefineConstants);ADS1115</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)*.cs" />
+    <ProjectReference Include="$(MSBuildThisFileDirectory)..\PadaukProgrammer.Engine\PadaukProgrammer.Engine.csproj" />
+    <ProjectReference Include="$(ChipSharpRoot)src\ChipSharp.Hardware\ChipSharp.Hardware.csproj" />
+    <ProjectReference Include="$(ChipSharpRoot)src\ChipSharp.Components\ChipSharp.Components.csproj" Condition="'$(Sense)' == 'ads1115'" />
+  </ItemGroup>
+</Project>

@@ -4,7 +4,7 @@
 # The sense inputs are fixed voltages (chipsim's --adc): GPIO34 0.188 V and GPIO35 0.6037 V, which the firmware reads
 # as VDD 1.98 V and VPP 4.47 V ((volts + 0.142) x 6): just under the probe's 2.0 V and 4.5 V, so its regulation stops
 # at its first step there. What it sends to UART0 (simulated time) and what must come back:
-#   150 ms  'I'            -> 'A', 45, 0, "FREE-PDK EASY PROG - HW:9.1 SW:0.6 PROTO:1.3\n"
+#   150 ms  'I'            -> 'A', 45, 0, "FREE-PDK EASY PROG - HW:9.1 SW:0.7 PROTO:1.3\n"
 #   200 ms  'L' 0x05       -> 'A', 0, 0             (and LED 1 on GPIO4 and LED 3 on GPIO17 high)
 #   250 ms  'B'            -> 'A', 1, 0, 1          (the button on GPIO13 pressed: low from 240 ms)
 #   300 ms  'L' 5 + 2 bytes, then a pause; 340 ms 'I' -> the half frame dropped, the version again
@@ -40,7 +40,7 @@ if ($LASTEXITCODE -ne 0) { Get-Content $logFile; throw "chipsim failed ($LASTEXI
 
 $hex = { param($b) ($b | ForEach-Object { $_.ToString("X2") }) -join " " }
 $actual = [IO.File]::ReadAllBytes($uart)
-$version = [Text.Encoding]::ASCII.GetBytes("FREE-PDK EASY PROG - HW:9.1 SW:0.6 PROTO:1.3`n")
+$version = [Text.Encoding]::ASCII.GetBytes("FREE-PDK EASY PROG - HW:9.1 SW:0.7 PROTO:1.3`n")
 
 # the bytes up to 'U''s answer, exactly
 $expected = [Collections.Generic.List[byte]]::new()

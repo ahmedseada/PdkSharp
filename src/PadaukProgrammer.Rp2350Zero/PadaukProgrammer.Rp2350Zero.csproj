@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The programmer on a Waveshare RP2350-Zero (RP2350A; ChipSharp targets rp2350-zero-usb, or rp2350-zero with
+       -p:Link=uart). tools\build.ps1 -Board rp2350-zero builds it. -->
+  <PropertyGroup>
+    <RootNamespace>PadaukProgrammer.Rp2</RootNamespace>
+  </PropertyGroup>
+  <Import Project="..\PadaukProgrammer.Rp2\Rp2Board.props" />
+</Project>

@@ -64,7 +64,7 @@ function Watch-Voltages($io, [double]$vdd, [double]$vpp) {
 }
 
 if ($SelfTest) {
-    $version = [Text.Encoding]::ASCII.GetBytes("FREE-PDK EASY PROG - HW:9.1 SW:0.6 PROTO:1.3`n")
+    $version = [Text.Encoding]::ASCII.GetBytes("FREE-PDK EASY PROG - HW:9.1 SW:0.7 PROTO:1.3`n")
     $u = [BitConverter]::GetBytes([uint32]3300) + [BitConverter]::GetBytes([uint32]4987) + [BitConverter]::GetBytes([uint32]3)
     $fake = New-FakeProgrammerPort ((New-ProgrammerAnswer 'A' $version) + (New-ProgrammerAnswer 'A') +
         (New-ProgrammerAnswer 'A' ([byte[]]$u)) + (New-ProgrammerAnswer 'A') + (New-ProgrammerAnswer 'E'))

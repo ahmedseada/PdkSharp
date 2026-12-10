@@ -64,6 +64,7 @@ internal struct BenchBoard : IBoard
     public readonly int MeasureMillivolts(Supply supply) => 0;
     public readonly int ReferenceMillivolts => 3300;
     public readonly int SettleMicroseconds => 0;
+    public readonly int SenseToleranceMillivolts => 10;
     public readonly void DelayMicroseconds(int microseconds) => Timing.DelayMicroseconds(microseconds);
 
     public readonly void TargetLinesIdle()
