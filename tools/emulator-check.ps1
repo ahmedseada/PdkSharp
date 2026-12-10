@@ -2,11 +2,11 @@
 # its answers byte for byte, as easypdkprog would see them on the serial port: no board, no serial port, no flashing.
 #   powershell -ExecutionPolicy Bypass -File tools\emulator-check.ps1      (after tools\build.ps1)
 # What it sends to UART0 (simulated time) and what must come back:
-#   150 ms  'I'            -> 'A', 45, 0, "FREE-PDK EASY PROG - HW:9.1 SW:0.2 PROTO:1.3\n"
+#   150 ms  'I'            -> 'A', 45, 0, "FREE-PDK EASY PROG - HW:9.1 SW:0.3 PROTO:1.3\n"
 #   200 ms  'L' 0x05       -> 'A', 0, 0             (and LED 1 on GPIO4 and LED 3 on GPIO17 high)
 #   250 ms  'B'            -> 'A', 1, 0, 1          (the button on GPIO13 pressed: low from 240 ms)
 #   300 ms  'L' 5 + 2 bytes, then a pause; 340 ms 'I' -> the half frame dropped, the version again
-#   400 ms  'R' (no payload) -> 'A', 2, 0, 0xFF, 0xFF  (not in step 1: "FPDK_ERROR: unknown")
+#   400 ms  'R' (no payload) -> 'E', 0, 0              (a payload too short: an error frame)
 #   450 ms  'Y'            -> 'E', 0, 0
 $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot -Parent
@@ -26,13 +26,13 @@ $log = Join-Path $out "chipsim.log"
     --send 'UART0=Y\x00@450ms' *> $log
 if ($LASTEXITCODE -ne 0) { Get-Content $log; throw "chipsim failed ($LASTEXITCODE)" }
 
-$version = [Text.Encoding]::ASCII.GetBytes("FREE-PDK EASY PROG - HW:9.1 SW:0.2 PROTO:1.3`n")
+$version = [Text.Encoding]::ASCII.GetBytes("FREE-PDK EASY PROG - HW:9.1 SW:0.3 PROTO:1.3`n")
 $expected = [Collections.Generic.List[byte]]::new()
 $expected.AddRange([byte[]](0x41, $version.Length, 0)); $expected.AddRange($version)
 $expected.AddRange([byte[]](0x41, 0, 0))
 $expected.AddRange([byte[]](0x41, 1, 0, 1))
 $expected.AddRange([byte[]](0x41, $version.Length, 0)); $expected.AddRange($version)
-$expected.AddRange([byte[]](0x41, 2, 0, 0xFF, 0xFF))
+$expected.AddRange([byte[]](0x45, 0, 0))
 $expected.AddRange([byte[]](0x45, 0, 0))
 $actual = [IO.File]::ReadAllBytes($uart)
 

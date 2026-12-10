@@ -31,11 +31,11 @@ namespace PadaukProgrammer;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Steps 1 and 2 answer 'I' (the version), 'L' (LEDs), 'B' (the button), 'S' and 'G' (the IC buffer), 'O' (set VDD
-/// and VPP, regulated: <see cref="Supplies"/>), 'U' (measure them) and 'Q'. The IC commands of later steps get the
-/// answers easypdkprog reports cleanly as a failure: 'P', 'Z', 'E', 'R', 'W' and 'V' an ack whose result is
-/// <see cref="Protocol.ErrorUnknown"/> ("FPDK_ERROR: unknown"), 'C' and 'X' an <see cref="Protocol.Error"/> frame
-/// ("Calibration failed", "Could not start IC"); 'D' is never answered.
+/// Steps 1 to 3 answer 'I' (the version), 'L' (LEDs), 'B' (the button), 'S' and 'G' (the IC buffer), 'O' (set VDD
+/// and VPP, regulated: <see cref="Supplies"/>), 'U' (measure them), 'Q', and for the flash ICs 'P' (probe), 'R'
+/// (read), 'Z' (blank check), 'E' (erase), 'W' (write) and 'V' (verify) (<see cref="Padauk"/>); an OTP IC gets the
+/// result <see cref="Protocol.ErrorUnknown"/> ("FPDK_ERROR: unknown") until its step. 'C' and 'X' get an
+/// <see cref="Protocol.Error"/> frame ("Calibration failed", "Could not start IC"); 'D' is never answered.
 /// </para>
 /// <para>
 /// The supplies are off from <see cref="Start"/> on, and go off again whenever setting them fails. 'O' lights all the
@@ -178,10 +178,13 @@ public static class Engine
 
             case Protocol.ProbeIc:
             {
-                // four u32: the response (here the error "unknown"), the VPP and VDD used (none) and the IC type (none)
+                // four u32: the IC's response (0 for none), the VPP and VDD used, and the IC type
+                var response = Padauk.Probe(ref board, out var type);
                 Span<byte> result = stackalloc byte[16];
-                result.Clear();
-                BinaryPrimitives.WriteUInt32LittleEndian(result, Protocol.ErrorUnknown);
+                BinaryPrimitives.WriteUInt32LittleEndian(result, response & 0x7FFFFFFF);
+                BinaryPrimitives.WriteUInt32LittleEndian(result.Slice(4), Padauk.ProbeVpp);
+                BinaryPrimitives.WriteUInt32LittleEndian(result.Slice(8), Padauk.ProbeVdd);
+                BinaryPrimitives.WriteUInt32LittleEndian(result.Slice(12), type);
                 Send(ref link, Protocol.Ack, result);
                 break;
             }
@@ -191,13 +194,8 @@ public static class Engine
             case Protocol.ReadIc:
             case Protocol.WriteIc:
             case Protocol.VerifyIc:
-            {
-                // not in this step: the u16 result "unknown", which easypdkprog prints as "FPDK_ERROR: unknown"
-                Span<byte> result = stackalloc byte[2];
-                BinaryPrimitives.WriteUInt16LittleEndian(result, Protocol.ErrorUnknown);
-                Send(ref link, Protocol.Ack, result);
+                RunIcCommand(command, payload, ref link, ref board);
                 break;
-            }
 
             case Protocol.SetVoltages:
                 SetVoltages(payload, ref link, ref board);
@@ -263,6 +261,84 @@ public static class Engine
         board.SetLeds(0);
     }
 
+    // 'Z', 'E', 'R', 'W', 'V': their payloads as easypdkprog sends them (fpdkusb.c's offsets), a u16 result (the IC's
+    // id, or an error code); an error frame for a payload too short or a buffer range outside the buffer
+    private static void RunIcCommand<TLink, TBoard>(byte command, ReadOnlySpan<byte> payload, ref TLink link,
+        ref TBoard board)
+        where TLink : struct, IHostLink
+        where TBoard : struct, IBoard
+    {
+        var needed = command switch
+        {
+            Protocol.BlankCheckIc => 28,
+            Protocol.EraseIc => 20,
+            Protocol.ReadIc => 27,
+            Protocol.WriteIc => 30,
+            _ => 32,   // VerifyIc
+        };
+        if (payload.Length < needed)
+        {
+            SendError(ref link);
+            return;
+        }
+
+        var icId = BinaryPrimitives.ReadUInt16LittleEndian(payload);
+        var type = payload[2];
+        var voltages = new Padauk.Voltages(Millivolts(payload, 3), Millivolts(payload, 7), Millivolts(payload, 11),
+            Millivolts(payload, 15));
+        ushort result;
+        switch (command)
+        {
+            case Protocol.BlankCheckIc:
+                result = Padauk.BlankCheck(ref board, icId, type, voltages, payload[19], payload[20],
+                    BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(21)), payload[23] != 0,
+                    BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(24)),
+                    BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(26)));
+                break;
+
+            case Protocol.EraseIc:
+                result = Padauk.Erase(ref board, icId, type, voltages, payload[19]);
+                break;
+
+            default:
+            {
+                // 'R', 'W', 'V': an address, its bits, the words' offset in the buffer (in words), their bits, a count
+                int address = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(19));
+                int addressBits = payload[21];
+                int offset = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(22));
+                int dataBits = payload[24];
+                int count = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(25));
+                if (offset + count > Protocol.BufferBytes / 2)
+                {
+                    SendError(ref link);
+                    return;
+                }
+
+                var words = new Span<byte>(IcBuffer, 2 * offset, 2 * count);
+                result = command switch
+                {
+                    Protocol.ReadIc => Padauk.Read(ref board, icId, type, voltages, address, addressBits, words, dataBits,
+                        count),
+                    Protocol.WriteIc => Padauk.Write(ref board, icId, type, voltages, address, addressBits, words,
+                        dataBits, count, payload[27], payload[28], payload[29]),
+                    _ => Padauk.Verify(ref board, icId, type, voltages, address, addressBits, words, dataBits, count,
+                        payload[27] != 0, BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(28)),
+                        BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(30))),
+                };
+                break;
+            }
+        }
+
+        board.SetLeds(0);
+        Span<byte> answer = stackalloc byte[2];
+        BinaryPrimitives.WriteUInt16LittleEndian(answer, result);
+        Send(ref link, Protocol.Ack, answer);
+    }
+
+    // a u32 of millivolts as an int (anything above int.MaxValue: above every board's limit)
+    private static int Millivolts(ReadOnlySpan<byte> payload, int at) =>
+        (int)Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(at)), int.MaxValue);
+
     // 'S': a u16 byte offset, then the bytes, all inside the buffer
     private static void SetBuffer<TLink>(ReadOnlySpan<byte> payload, ref TLink link)
         where TLink : struct, IHostLink
@@ -306,7 +382,7 @@ public static class Engine
         Send(ref link, Protocol.Ack, new ReadOnlySpan<byte>(IcBuffer, offset, count));
     }
 
-    // 'I': "FREE-PDK EASY PROG - HW:9.<board> SW:0.1 PROTO:1.3\n", the text easypdkprog parses (it needs PROTO 1.3)
+    // 'I': "FREE-PDK EASY PROG - HW:9.<board> SW:0.<step> PROTO:1.3\n", the text easypdkprog parses (it needs PROTO 1.3)
     private static void SendVersion<TLink>(ref TLink link, int hardwareMinor)
         where TLink : struct, IHostLink
     {

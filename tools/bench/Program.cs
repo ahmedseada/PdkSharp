@@ -1,0 +1,94 @@
+// Padauk programmer. Copyright (C) 2026 Ahmed Seada. GPL-3.0-or-later: see LICENSE.
+//
+// The bit sequences' cost on the classic ESP32 (40 MHz under ChipSharp), timed in ChipSharp's simulator: each part
+// between two marker edges, which chipsim prints with their times (tools\bench.ps1). The board is the ESP32 board's
+// target lines (GPIO18 clock, GPIO19 data) with no supplies: nothing is in the socket, the data line reads 0.
+//   GPIO4  high: 256 flash words read (13 + 14 + 1 clocks each, the first data bit held 5 us)
+//   GPIO16 high: 64 FLASH_1 write blocks (4 x 14 + 13 bits, 8 clocks of 15 + 15 us, 1 clock)
+//   GPIO17 high: one command key and its 16-bit answer (49 clocks)
+
+using System;
+using ChipSharp.Hardware;
+using PadaukProgrammer;
+
+const int Words = 256;
+const int Blocks = 64;
+
+Pin.Output(4);
+Pin.Output(16);
+Pin.Output(17);
+var board = new BenchBoard();
+board.TargetLinesIdle();
+board.ClockOutput();
+board.DataOutput();
+Span<ushort> block = stackalloc ushort[4];
+block.Fill(0x1555);
+Timing.DelayMilliseconds(1);
+
+var state = Interrupts.Off();
+Pin.Write(4, true);
+for (var w = 0; w < Words; w++)
+{
+    Padauk.ReadWord(ref board, w, 13, 14);
+}
+
+Pin.Write(4, false);
+Interrupts.Restore(state);
+Timing.DelayMilliseconds(1);
+
+Pin.Write(16, true);
+for (var b = 0; b < Blocks; b++)
+{
+    Padauk.WriteBlock(ref board, Padauk.Flash1, b * 4, 13, block, 14, 1, 8);
+}
+
+Pin.Write(16, false);
+Timing.DelayMilliseconds(1);
+
+Pin.Write(17, true);
+Padauk.SendCommand(ref board, Padauk.Flash1, 6);
+Pin.Write(17, false);
+Timing.DelayMilliseconds(1);
+
+// the ESP32 board's target lines as Esp32Board drives them; no supplies
+internal struct BenchBoard : IBoard
+{
+    public readonly int HardwareMinor => 1;
+    public readonly void SetLeds(int mask) { }
+    public readonly bool ButtonPressed() => false;
+    public readonly int Milliseconds => Environment.TickCount;
+    public readonly int ControlSteps => 256;
+    public readonly int FullScaleMillivolts(Supply supply) => 6600;
+    public readonly int LimitMillivolts(Supply supply) => 0;
+    public readonly void SetControl(Supply supply, int step) { }
+    public readonly int MeasureMillivolts(Supply supply) => 0;
+    public readonly int ReferenceMillivolts => 3300;
+    public readonly int SettleMicroseconds => 0;
+    public readonly void DelayMicroseconds(int microseconds) => Timing.DelayMicroseconds(microseconds);
+
+    public readonly void TargetLinesIdle()
+    {
+        Pin.Input(18, Pull.Down);
+        Pin.Input(19, Pull.Down);
+    }
+
+    public readonly void ClockOutput()
+    {
+        Pin.Write(18, false);
+        Pin.Output(18);
+    }
+
+    public readonly void ClockWrite(bool high) => Pin.Write(18, high);
+
+    public readonly void DataOutput()
+    {
+        Pin.Write(19, false);
+        Pin.Output(19);
+    }
+
+    public readonly void DataInput() => Pin.Input(19, Pull.Down);
+    public readonly void DataWrite(bool high) => Pin.Write(19, high);
+    public readonly bool DataRead() => Pin.Read(19);
+    public readonly int InterruptsOff() => Interrupts.Off();
+    public readonly void InterruptsRestore(int state) => Interrupts.Restore(state);
+}

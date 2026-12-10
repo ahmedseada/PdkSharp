@@ -9,7 +9,8 @@ namespace PadaukProgrammer.Esp32;
 /// <summary>
 /// The classic ESP32 board for the engine: its LEDs and button (step 1), and its two supplies (step 2): each an 8-bit
 /// DAC into an LM358 stage (VDD x 2 from GPIO26, VPP x 3.94 from GPIO25), measured through a 100k / 20k divider on an
-/// ADC1 input (GPIO34, GPIO35). README.md has the circuit.
+/// ADC1 input (GPIO34, GPIO35); and the target's clock and data lines (step 3: GPIO18 to PA3, GPIO19 to PA6, each
+/// through 1 kohm with Schottky clamps). README.md has the circuit.
 /// </summary>
 internal struct Esp32Board : IBoard
 {
@@ -52,13 +53,8 @@ internal struct Esp32Board : IBoard
         Pin.Output(Pins.Led3);
         Pin.Input(Pins.Button, Pull.Up);
 
-        Pin.Input(Pins.TargetClock, Pull.Down);
-        Pin.Input(Pins.TargetData, Pull.Down);
-        Pin.Input(Pins.TargetPa4);
-        Pin.Input(Pins.TargetPa0);
-        Pin.Input(Pins.TargetPa7);
-
         var board = default(Esp32Board);
+        board.TargetLinesIdle();
         board.SetLeds(0b111);
         Timing.DelayMilliseconds(100);
         board.SetLeds(0);
@@ -107,4 +103,40 @@ internal struct Esp32Board : IBoard
     public readonly int SettleMicroseconds => 2000;
 
     public readonly void DelayMicroseconds(int microseconds) => Timing.DelayMicroseconds(microseconds);
+
+    // ---- the target's lines ----
+
+    public readonly void TargetLinesIdle()
+    {
+        Pin.Input(Pins.TargetClock, Pull.Down);
+        Pin.Input(Pins.TargetData, Pull.Down);
+        Pin.Input(Pins.TargetPa4);
+        Pin.Input(Pins.TargetPa0);
+        Pin.Input(Pins.TargetPa7);
+    }
+
+    // the level first, then the direction: the line never shows a high on the way
+    public readonly void ClockOutput()
+    {
+        Pin.Write(Pins.TargetClock, false);
+        Pin.Output(Pins.TargetClock);
+    }
+
+    public readonly void ClockWrite(bool high) => Pin.Write(Pins.TargetClock, high);
+
+    public readonly void DataOutput()
+    {
+        Pin.Write(Pins.TargetData, false);
+        Pin.Output(Pins.TargetData);
+    }
+
+    public readonly void DataInput() => Pin.Input(Pins.TargetData, Pull.Down);
+
+    public readonly void DataWrite(bool high) => Pin.Write(Pins.TargetData, high);
+
+    public readonly bool DataRead() => Pin.Read(Pins.TargetData);
+
+    public readonly int InterruptsOff() => Interrupts.Off();
+
+    public readonly void InterruptsRestore(int state) => Interrupts.Restore(state);
 }

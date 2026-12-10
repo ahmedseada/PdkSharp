@@ -91,12 +91,16 @@ internal sealed class AnalogStage
         return Math.Min(SupplyVolts - HeadroomVolts, Math.Max(FloorVolts, ideal));
     }
 
+    /// <summary>Told each time a supply changes (the fake target in the socket), with the true VDD and VPP.</summary>
+    public Action<double, double>? Changed { get; set; }
+
     public void Set(Supply supply, int step)
     {
         Assert.InRange(step, 0, Steps - 1);
         Step[(int)supply] = step;
         Moves.Add((supply, step));
         Highest[(int)supply] = Math.Max(Highest[(int)supply], TrueVolts(supply));
+        Changed?.Invoke(TrueVolts(Supply.Vdd), TrueVolts(Supply.Vpp));
     }
 
     public int MeasureMillivolts(Supply supply)
@@ -113,16 +117,55 @@ internal sealed class AnalogStage
     }
 }
 
-/// <summary>What the fake board shows: its LEDs, its button, its clock and its analog stage.</summary>
+/// <summary>What the fake board shows: its LEDs, its button, its clock, its analog stage and its target lines.</summary>
 internal sealed class BoardState
 {
     public int Leds { get; set; } = -1;   // -1 until the engine sets them
 
     public bool Button { get; set; }
 
-    public long Microseconds { get; set; }
+    /// <summary>The board's time, in nanoseconds: delays, and each line call's cost (<see cref="LineCallNanoseconds"/>).</summary>
+    public long Nanoseconds { get; set; }
+
+    /// <summary>What one call to a target line costs (0: free; the ESP32 at 40 MHz: about what the bench measured).</summary>
+    public long LineCallNanoseconds { get; set; }
 
     public AnalogStage Analog { get; } = new();
+
+    public TargetLines Lines { get; } = new();
+
+    public int InterruptsOffDepth { get; set; }
+
+    public int InterruptsOffCount { get; set; }
+}
+
+/// <summary>
+/// The programmer's ends of the target's clock and data lines, and the IC in the socket (none, or a fake Padauk IC):
+/// who drives the data line, what is read, and any moment both drive it at once (a contention).
+/// </summary>
+internal sealed class TargetLines
+{
+    public bool ClockIsOutput { get; set; }
+
+    public bool ClockHigh { get; set; }
+
+    public bool DataIsOutput { get; set; }
+
+    public bool DataLevel { get; set; }
+
+    public FakePadauk? Ic { get; set; }
+
+    public List<string> Contentions { get; } = [];
+
+    public bool Idle => !ClockIsOutput && !DataIsOutput;
+
+    public void CheckContention(string where)
+    {
+        if (DataIsOutput && Ic is { Drives: true })
+        {
+            Contentions.Add(where);
+        }
+    }
 }
 
 internal readonly struct FakeBoard(BoardState state) : IBoard
@@ -133,7 +176,7 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
 
     public bool ButtonPressed() => state.Button;
 
-    public int Milliseconds => (int)(state.Microseconds / 1000);
+    public int Milliseconds => (int)(state.Nanoseconds / 1_000_000);
 
     public int ControlSteps => state.Analog.Steps;
 
@@ -150,7 +193,94 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
 
     public int SettleMicroseconds => 1000;
 
-    public void DelayMicroseconds(int microseconds) => state.Microseconds += microseconds;
+    public void DelayMicroseconds(int microseconds) => state.Nanoseconds += microseconds * 1000L;
+
+    public void TargetLinesIdle()
+    {
+        Call();
+        var lines = state.Lines;
+        lines.DataIsOutput = false;
+        lines.ClockIsOutput = false;
+        if (lines.ClockHigh)
+        {
+            lines.ClockHigh = false;   // the pull-down takes the clock low
+            lines.Ic?.Falling(state.Nanoseconds);
+        }
+    }
+
+    public void ClockOutput()
+    {
+        Call();
+        state.Lines.ClockIsOutput = true;
+        ClockWrite(false);
+    }
+
+    public void ClockWrite(bool high)
+    {
+        Call();
+        var lines = state.Lines;
+        Assert.True(lines.ClockIsOutput, "the clock written while it is not an output");
+        if (high == lines.ClockHigh)
+        {
+            return;
+        }
+
+        lines.ClockHigh = high;
+        if (high)
+        {
+            lines.Ic?.Rising(lines.DataIsOutput ? lines.DataLevel : null, state.Nanoseconds);
+            lines.CheckContention("a rising clock edge");
+        }
+        else
+        {
+            lines.Ic?.Falling(state.Nanoseconds);
+        }
+    }
+
+    public void DataOutput()
+    {
+        Call();
+        state.Lines.DataIsOutput = true;
+        state.Lines.DataLevel = false;
+        state.Lines.CheckContention("the data line made an output");
+    }
+
+    public void DataInput()
+    {
+        Call();
+        state.Lines.DataIsOutput = false;
+    }
+
+    public void DataWrite(bool high)
+    {
+        Call();
+        Assert.True(state.Lines.DataIsOutput, "the data line written while it is not an output");
+        state.Lines.DataLevel = high;
+        state.Lines.CheckContention("the data line written");
+    }
+
+    public bool DataRead()
+    {
+        Call();
+        var lines = state.Lines;
+        return lines.DataIsOutput ? lines.DataLevel : lines.Ic is { Drives: true } ic && ic.Data;   // else the pull-down
+    }
+
+    public int InterruptsOff()
+    {
+        state.InterruptsOffDepth++;
+        state.InterruptsOffCount++;
+        return 1;
+    }
+
+    public void InterruptsRestore(int value)
+    {
+        Assert.Equal(1, value);
+        state.InterruptsOffDepth--;
+        Assert.True(state.InterruptsOffDepth >= 0, "interrupts restored more often than turned off");
+    }
+
+    private void Call() => state.Nanoseconds += state.LineCallNanoseconds;
 }
 
 /// <summary>An engine on a fake link and board, started as the firmware starts; the PC's side of the protocol.</summary>
@@ -160,9 +290,15 @@ internal sealed class Session
     private FakeLink _link;
     private FakeBoard _board;
 
-    public Session(Action<AnalogStage>? analog = null)
+    public Session(Action<AnalogStage>? analog = null, FakePadauk? ic = null)
     {
         analog?.Invoke(Board.Analog);
+        if (ic is not null)
+        {
+            Board.Lines.Ic = ic;
+            Board.Analog.Changed = ic.Supplies;
+        }
+
         _link = new FakeLink(_wire);
         _board = new FakeBoard(Board);
         Engine.Start(ref _board);
@@ -189,7 +325,7 @@ internal sealed class Session
     public void SetVoltages(int vddMillivolts, int vppMillivolts) =>
         Command('O', [.. BitConverter.GetBytes(vddMillivolts), .. BitConverter.GetBytes(vppMillivolts)]);
 
-    public void Wait(int milliseconds) => Board.Microseconds += milliseconds * 1000L;
+    public void Wait(int milliseconds) => Board.Nanoseconds += milliseconds * 1_000_000L;
 
     /// <summary>Lets time pass with nothing from the PC, the engine polling once a millisecond.</summary>
     public void Idle(int milliseconds)

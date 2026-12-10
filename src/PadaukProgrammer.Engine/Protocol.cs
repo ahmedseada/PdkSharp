@@ -108,9 +108,9 @@ public static class Protocol
     /// </summary>
     public const int HardwareMajor = 9;
 
-    /// <summary>This firmware's version: 0.n at step n (0.2: the link and the supplies, 'O' and 'U').</summary>
+    /// <summary>This firmware's version: 0.n at step n (0.3: the link, the supplies, the flash ICs).</summary>
     public const int SoftwareMajor = 0;
-    public const int SoftwareMinor = 2;
+    public const int SoftwareMinor = 3;
 
     /// <summary>The IC buffer's size in bytes: 0x1000 words of 16 bits, as the Easy PDK's.</summary>
     public const int BufferBytes = 0x2000;

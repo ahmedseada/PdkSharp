@@ -12,7 +12,8 @@ public enum Supply
 /// <summary>
 /// What a programmer board has around its microcontroller, as the engine uses it: the LEDs, the button, a millisecond
 /// count, and (step 2) the two supplies, each a control output (a DAC, or PWM through a filter) into an op-amp stage
-/// whose output the board measures. Later steps add the target's lines and the pulse counter. A board implements it
+/// whose output the board measures; (step 3) the target's clock and data lines. Later steps add PA4, PA0, PA7 and the
+/// pulse counter. A board implements it
 /// with a struct; the engine calls it through a generic constraint.
 /// </summary>
 /// <remarks>
@@ -59,4 +60,33 @@ public interface IBoard
 
     /// <summary>Waits <paramref name="microseconds"/>.</summary>
     void DelayMicroseconds(int microseconds);
+
+    // ---- the target's lines (step 3): ICPCK (PA3, the clock) and ICPDA (PA6, the data) ----
+
+    /// <summary>Every target line an input, the clock and data lines pulled down: nothing drives the socket.</summary>
+    void TargetLinesIdle();
+
+    /// <summary>The clock line an output, low.</summary>
+    void ClockOutput();
+
+    /// <summary>Drives the clock line high or low (it is an output).</summary>
+    void ClockWrite(bool high);
+
+    /// <summary>The data line an output, low.</summary>
+    void DataOutput();
+
+    /// <summary>The data line an input, pulled down (the IC drives it).</summary>
+    void DataInput();
+
+    /// <summary>Drives the data line high or low (it is an output).</summary>
+    void DataWrite(bool high);
+
+    /// <summary>The data line's level (it is an input).</summary>
+    bool DataRead();
+
+    /// <summary>Turns the interrupts off; returns what <see cref="InterruptsRestore"/> needs.</summary>
+    int InterruptsOff();
+
+    /// <summary>Turns them back as they were before <see cref="InterruptsOff"/>.</summary>
+    void InterruptsRestore(int state);
 }
