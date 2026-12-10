@@ -5,22 +5,23 @@ A programmer for Padauk microcontrollers (the PFS154 first) whose firmware is wr
 programmer**, so free-pdk's own host tool, `easypdkprog`, and `chipsharp flash -t pfs154-bare` drive it as they drive
 an Easy PDK.
 
-**Status: step 3 of 6.** The link works: easypdkprog finds the programmer and reads its version; the LEDs, the button
+**Status: step 5 of 6.** The link works: easypdkprog finds the programmer and reads its version; the LEDs, the button
 and the IC buffer answer. Step 2 adds the supplies: 'O' sets VDD and VPP, regulated against their measurement, and
 'U' reads them back (`tools\meter.ps1`). Step 3 programs flash ICs (the PFS154, the PFS173, the PFS172): 'P' probe,
-'R' read, 'Z' blank check, 'E' erase, 'W' write, 'V' verify; the OTP ICs answer "not supported" until step 6, and
-calibration ('C') comes in step 4. The engine is tested on the PC against a model of the PFS154's programming
-interface; the ESP32 firmware of steps 2 and 3 needs ChipSharp's `Dac` (being added to ChipSharp), step 1's was
-checked in ChipSharp's simulator; **nothing has run on a real board yet.** Never put a chip in the socket before step
-2's meter checks have passed with an empty socket.
+'R' read, 'Z' blank check, 'E' erase, 'W' write, 'V' verify; step 4 calibrates their oscillator ('C'); step 5 runs
+them with their serial port forwarded ('X', 'Q', 'D': easypdkprog's `start`). The OTP ICs answer "not supported"
+until step 6. The engine is tested on the PC against a model of the PFS154 (its programming interface, its
+calibration loop, its serial port); the ESP32 firmware of steps 2-5 needs ChipSharp's `Dac` and `PulseCounter` (being
+added to ChipSharp), step 1's was checked in ChipSharp's simulator; **nothing has run on a real board yet.** Never put
+a chip in the socket before step 2's meter checks have passed with an empty socket.
 
 | Step | What | State |
 |---|---|---|
 | 1 | Repository, architecture, the link: 'I' version, 'L' LEDs, 'B' button, 'S'/'G' buffer, on the classic ESP32 | done (simulator) |
 | 2 | Control voltages ('O'/'U' and the closed loop): DACs, the op-amp stage, voltage sense; meter checks, no chip | engine and tests done; the ESP32 build waits for ChipSharp's `Dac` |
 | 3 | 'P' probe, 'R' read, 'Z' blank check, 'E' erase, 'W' write, 'V' verify on a PFS154 | engine and tests done; the ESP32 build waits for `Dac` |
-| 4 | 'C' calibration (needs ChipSharp's `PulseCounter`) | |
-| 5 | 'X'/'Q'/'D' run mode: the target's serial port to the PC | |
+| 4 | 'C' calibration (needs ChipSharp's `PulseCounter`) | engine and tests done; the ESP32 build waits for `Dac` and `PulseCounter` |
+| 5 | 'X'/'Q'/'D' run mode: the target's serial port to the PC | engine and tests done; the same wait |
 | 6 | OTP chips (PMS150C) | |
 Later boards: the RP2350-Zero and RP2040 Pico (USB, needs ChipSharp's `ConsolePort`), the ESP32-S3/C6/C5.
 
@@ -45,8 +46,8 @@ Apache-2.0, which GPL-3.0 code may use.
 
 ```
 src/PadaukProgrammer.Engine   the engine, the same on every board: frames, commands, the IC buffer, the supplies'
-                              regulation (Supplies.cs) and the Padauk sequences (Padauk.cs). Plain C#, no reference to
-                              ChipSharp: the tests run it on the PC.
+                              regulation (Supplies.cs), the Padauk sequences (Padauk.cs), calibration (Calibration.cs)
+                              and run mode (RunMode.cs). Plain C#, no reference to ChipSharp: the tests run it on the PC.
 src/PadaukProgrammer.Esp32    the classic ESP32's firmware: its board layer (Pins.cs, Esp32Board.cs, UartLink.cs) and
                               Program.cs, the main loop. References the engine and ChipSharp.Hardware.
 tests/PadaukProgrammer.Tests  the engine on the PC with a fake link, a fake board (its analog stage modelled) and a
@@ -97,10 +98,36 @@ Timing on the classic ESP32 (40 MHz under ChipSharp), measured in ChipSharp's si
 whole PFS154 (2048 words) is about 0.45 s to read or verify and 0.6 s to write with the entry and leave waits: inside
 the 1 s easypdkprog gives each command (a PFS173's 3072 words: about 0.7 s).
 
+### Calibration (step 4)
+easypdkprog replaces the program's calibration marker with a loop (`Calibration.cs` has it in words) that toggles PA3
+once every 7 cycles and moves the trim register one step in each pass that sees PA4 high. `Calibration.cs` follows
+fpdk.c: the IC powered at the voltage asked for (VPP off), then for each trim (IHRC 1 to 0x9F; ILRC 0 to 0xF0 by 0x10)
+one step, through the board's pulse counter (`PulseCounter.Gate`: PA4 high from a falling edge of PA3 for exactly one
+pass), and PA3's frequency measured (`PulseCounter.Measure`) over about 4000 of its periods (10 to 250 ms: 14 ms for
+ChipSharp's 2 MHz PFS154 clock, 0.03 %); times 7 that is the system clock; the trim nearest the clock asked for is
+answered with its clock. The bandgap: PA0 read after each step. A sweep whose clock never moved fails ("Calibration
+failed") instead of answering an untrimmed value. A whole IHRC sweep takes about 2.3 s (easypdkprog allows 10 s).
+
+A note on levels: the PFS154 is guaranteed to read a high only from 0.7 x VDD (its datasheet's DC characteristics: VIH 0.7 x VDD on the IO pins but PA5): 3.5 V at the 5.0 V
+ChipSharp's PFS154 programs calibrate at, more than the ESP32's (and the Easy PDK's STM32's) 3.3 V on PA4. Its real
+threshold is well below that, so it should work; if a calibration fails with a PA3 that runs but never changes speed
+(the capture below shows it), the IC is not seeing PA4: calibrating at 4.0 V (free-pdk's own examples do:
+`EASY_PDK_CALIBRATE_IHRC(8000000, 4000)`) is the fix, a change on ChipSharp's side (Pfs154Runtime's calibration voltage).
+
+### Run mode (step 5)
+'X' powers the IC at the VDD easypdkprog's `start` asks for (`-r`, 5.0 V by default) and waits for its program's first
+character, which must be 'U' (0x55, as for the Easy PDK): its low pulses on PA7 give the bit time (two in a row that
+agree; the speed snapped to a standard one within 6 %), the board's UART2 opens at that speed (GPIO23 RX from PA7,
+GPIO22 TX to PA0), easypdkprog shows "Connected @115200 baud", then everything the IC sends; what is typed goes to the
+IC. 'Q' (Esc in easypdkprog) stops it. ChipSharp's `Uart` has no automatic speed detection (the ESP32's UART has one in
+hardware) and no close: the board measures with `Pin.PulseIn`, and `Pin.Input` takes the UART's pins back. The ESP32
+sends to PA0 at 3.3 V: a program reading it at VDD 5 V has the same 0.7 x VDD question as PA4 above; `easypdkprog -r
+3.3 start` avoids it.
+
 ### Versions ('I')
-`FREE-PDK EASY PROG - HW:9.1 SW:0.3 PROTO:1.3`. easypdkprog accepts a programmer only with **PROTO 1.3** exactly; HW
+`FREE-PDK EASY PROG - HW:9.1 SW:0.5 PROTO:1.3`. easypdkprog accepts a programmer only with **PROTO 1.3** exactly; HW
 and SW it only prints. **HW 9.n** marks this repository's programmers, far from the Easy PDK boards' 1.x, with n the
-board (1 = the classic ESP32; the next boards 2, 3, ...); **SW 0.n** is this firmware at step n (0.3 now), going up with the steps.
+board (1 = the classic ESP32; the next boards 2, 3, ...); **SW 0.n** is this firmware at step n (0.5 now), going up with the steps.
 
 ### Talking to easypdkprog
 - easypdkprog opens the port at 115200, raises DTR, empties its input and sends 'I', then waits **50 ms** for the
@@ -111,9 +138,8 @@ board (1 = the classic ESP32; the next boards 2, 3, ...); **SW 0.n** is this fir
 - DTR coming on does not reset an ESP32-DevKitC: its auto-reset circuit resets the chip only while RTS is on and DTR
   off. Whether a given PC leaves RTS on when easypdkprog opens the port is what the board check below finds out: the
   LEDs flash for 100 ms whenever the firmware starts.
-- Commands of later steps answer so that easypdkprog stops cleanly: an OTP IC's 'R', 'Z', 'W', 'V' with the result
-  0xFFFF ("FPDK_ERROR: unknown"), 'C' and 'X' with an error frame ("Calibration failed", "Could not start IC"), 'Q'
-  with an ack; 'D' gets no answer, as on the Easy PDK.
+- An OTP IC's 'R', 'Z', 'W', 'V' answer 0xFFFF ("FPDK_ERROR: unknown") until step 6; a failed 'C' or 'X' an error
+  frame ("Calibration failed", "Could not start IC"); 'D' gets no answer, as on the Easy PDK.
 
 ## Build, test, check in the simulator
 
@@ -323,3 +349,29 @@ When something fails, capture it with the logic analyzer (PulseView, 8 MHz or mo
   then per word 13 address bits, 14 data bits, 1 more; a write's blocks end with 8 slow clocks (15 us high). The
   "PDK programming sequence v0.4" captures (free-pdk) show the same.
 - Send the .sr file, the command and easypdkprog's `-v` output.
+
+## Step 4: calibration (after step 3's checklist passed)
+The same PFS154 in the socket.
+1. `.tools\chipsharp\chipsharp.exe flash ..\ChipSharp\examples\pfs154-blink\bin\Release\net10.0\Pfs154Blink.dll -t pfs154-bare`
+   now completes: it erases, writes, verifies, then shows `IHRC calibrated: about 2000000 Hz for 2000000 Hz at 5.00 V
+   (IHRCR 0x..)` and writes the result in. (easypdkprog alone: `easypdkprog -p COM6 -n PFS154 write
+   artifacts\pfs154-blink\Pfs154Blink.hex`, without `--nocalibrate`: `* IHRC SYSCLK=2000000Hz @ 5.00V ... calibration
+   result: 1999...Hz (0x..)  done.`) The calibration takes 2-3 s.
+2. The clock, while it calibrates: run item 1 again with the logic analyzer on PA3 (socket pin 9, CH0) and PA4 (pin 10,
+   CH1), 8 MHz, 5 s. PA3 is a square wave at the system clock / 7 (about 286 kHz for 2 MHz) whose frequency steps up
+   (159 steps) after each short high pulse on PA4, one PA3 period long, with about 14 ms between them. A PA3 that never
+   changes speed while PA4 pulses: the IC does not see PA4 high (see "A note on levels" above): send the capture.
+3. The clock, running: take the chip to its blink circuit (5 V, LED on PA4): the logic analyzer on PA4 shows 500 ms
+   high, 500 ms low; within 1 % (an untrimmed chip, written with `--nocalibrate`, is several percent off).
+4. free-pdk's `helloworld_pfs154.ihx` (easy-pdk-programmer-software, Examples) calibrates to 8 MHz at 4.0 V:
+   `easypdkprog -p COM6 -n PFS154 write helloworld_pfs154.ihx` shows `* IHRC SYSCLK=8000000Hz @ 4.00V ... done.` (PA3
+   at 1.14 MHz during it: the pulse counter's gate has 625 ns per pass to act in, and takes about 300 ns).
+
+## Step 5: run mode (after step 4)
+1. With `helloworld_pfs154.ihx` written (step 4, item 4): `easypdkprog -p COM6 -n PFS154 start`: `Running IC (5.00V)...
+   IC started, press [Esc] to stop.`, then `Connected @115200 baud` and `Hello World!` lines. Esc: `IC stopped`, VDD
+   off (meter on socket pin 5: below 0.05 V).
+2. `easypdkprog -p COM6 -n PFS154 -r 3.3 start`: the same at 3.3 V.
+3. If nothing comes: the logic analyzer on PA7 (socket pin 6): the program's 'U' first (5 low pulses of one bit, 8.7
+   us at 115200), then its text. No 'U' means no connection: the firmware waits for it, as the Easy PDK does.
+

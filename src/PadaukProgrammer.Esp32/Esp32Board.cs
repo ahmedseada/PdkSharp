@@ -139,4 +139,34 @@ internal struct Esp32Board : IBoard
     public readonly int InterruptsOff() => Interrupts.Off();
 
     public readonly void InterruptsRestore(int state) => Interrupts.Restore(state);
+
+    // ---- calibration: ChipSharp's PulseCounter on PA3 (GPIO18, the ESP32's PCNT), PA4 (GPIO21) gated with it ----
+
+    public readonly void CounterOpen()
+    {
+        Pin.Input(Pins.TargetClock, Pull.Down);
+        PulseCounter.Open(Pins.TargetClock);
+    }
+
+    public readonly int CounterMeasure(int microseconds) => PulseCounter.Measure(Pins.TargetClock, microseconds);
+
+    public readonly bool CounterGate(int periods, int timeoutMicroseconds) =>
+        PulseCounter.Gate(Pins.TargetClock, Pins.TargetPa4, periods, timeoutMicroseconds);
+
+    public readonly void CounterClose() => PulseCounter.Close(Pins.TargetClock);
+
+    public readonly bool Pa0Read() => Pin.Read(Pins.TargetPa0);
+
+    // ---- run mode: UART2 on GPIO22 (TX, to the IC's PA0) and GPIO23 (RX, from its PA7); ChipSharp's Uart has no
+    // autobaud and no close: the speed comes from Pin.PulseIn, and TargetLinesIdle's Pin.Input takes the pins back ----
+
+    private const int TargetUartPort = 2;
+
+    public readonly int TargetLowPulse(int timeoutMicroseconds) => Pin.PulseIn(Pins.TargetPa7, false, timeoutMicroseconds);
+
+    public readonly void TargetUartOpen(int baud) => Uart.Open(TargetUartPort, Pins.TargetPa0, Pins.TargetPa7, baud);
+
+    public readonly int TargetUartRead(Span<byte> buffer) => Uart.Read(TargetUartPort, buffer);
+
+    public readonly void TargetUartWrite(ReadOnlySpan<byte> bytes) => Uart.Write(TargetUartPort, bytes);
 }

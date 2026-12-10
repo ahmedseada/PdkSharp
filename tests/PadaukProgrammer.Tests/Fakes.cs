@@ -136,6 +136,12 @@ internal sealed class BoardState
 
     public int InterruptsOffDepth { get; set; }
 
+    public bool CounterOpen { get; set; }
+
+    public bool UartOpen { get; set; }
+
+    public int UartBaud { get; set; }
+
     public int InterruptsOffCount { get; set; }
 }
 
@@ -201,6 +207,7 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
         var lines = state.Lines;
         lines.DataIsOutput = false;
         lines.ClockIsOutput = false;
+        state.UartOpen = false;   // Pin.Input on its pins takes them back
         if (lines.ClockHigh)
         {
             lines.ClockHigh = false;   // the pull-down takes the clock low
@@ -279,6 +286,92 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
         state.InterruptsOffDepth--;
         Assert.True(state.InterruptsOffDepth >= 0, "interrupts restored more often than turned off");
     }
+
+    // ---- calibration: the IC's loop, if it runs one, answers the counter ----
+
+    public void CounterOpen()
+    {
+        Call();
+        Assert.False(state.Lines.ClockIsOutput, "PA3 counted while the programmer drives it");
+        state.CounterOpen = true;
+    }
+
+    public int CounterMeasure(int microseconds)
+    {
+        Assert.True(state.CounterOpen, "a measurement before CounterOpen");
+        state.Nanoseconds += microseconds * 1000L;
+        var loop = RunningLoop();
+        return loop is null ? 0 : (int)Math.Floor(loop.Pa3Hertz * microseconds / 1e6);
+    }
+
+    public bool CounterGate(int periods, int timeoutMicroseconds)
+    {
+        Assert.True(state.CounterOpen, "a gate before CounterOpen");
+        Assert.True(periods > 0, "a gate of no periods");
+        var loop = RunningLoop();
+        if (loop is null)
+        {
+            state.Nanoseconds += timeoutMicroseconds * 1000L;
+            return false;
+        }
+
+        // to the next falling edge, then the periods
+        state.Nanoseconds += (long)((periods + 1) * 1e9 / loop.Pa3Hertz);
+        loop.Step(periods);
+        return true;
+    }
+
+    public void CounterClose()
+    {
+        Call();
+        state.CounterOpen = false;
+    }
+
+    public bool Pa0Read()
+    {
+        Call();
+        return RunningLoop() is { } loop && loop.Pa0;
+    }
+
+    // ---- run mode: the IC's serial port, if it runs one ----
+
+    public int TargetLowPulse(int timeoutMicroseconds)
+    {
+        var serial = RunningSerial();
+        var pulse = serial?.NextLowPulse() ?? 0;
+        state.Nanoseconds += (pulse > 0 ? pulse : timeoutMicroseconds) * 1000L;
+        return pulse;
+    }
+
+    public void TargetUartOpen(int baud)
+    {
+        Call();
+        state.UartOpen = true;
+        state.UartBaud = baud;
+        if (RunningSerial() is { } serial)
+        {
+            serial.OpenedAt = baud;
+        }
+    }
+
+    public int TargetUartRead(Span<byte> buffer)
+    {
+        Assert.True(state.UartOpen, "the UART read before it is open");
+        var serial = RunningSerial();
+        return serial is not null && serial.OpenedAt == serial.Baud ? serial.Read(buffer) : 0;
+    }
+
+    public void TargetUartWrite(ReadOnlySpan<byte> bytes)
+    {
+        Assert.True(state.UartOpen, "the UART written before it is open");
+        RunningSerial()?.Received.AddRange(bytes.ToArray());
+    }
+
+    private FakeSerial? RunningSerial() =>
+        state.Lines.Ic is { Running: true, Serial: { } serial } ? serial : null;
+
+    private FakeCalibrationLoop? RunningLoop() =>
+        state.Lines.Ic is { Running: true, Loop: { } loop } ? loop : null;
 
     private void Call() => state.Nanoseconds += state.LineCallNanoseconds;
 }

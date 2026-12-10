@@ -91,4 +91,13 @@ internal struct BenchBoard : IBoard
     public readonly bool DataRead() => Pin.Read(19);
     public readonly int InterruptsOff() => Interrupts.Off();
     public readonly void InterruptsRestore(int state) => Interrupts.Restore(state);
+    public readonly void CounterOpen() { }
+    public readonly int CounterMeasure(int microseconds) => 0;
+    public readonly bool CounterGate(int periods, int timeoutMicroseconds) => false;
+    public readonly void CounterClose() { }
+    public readonly bool Pa0Read() => false;
+    public readonly int TargetLowPulse(int timeoutMicroseconds) => 0;
+    public readonly void TargetUartOpen(int baud) { }
+    public readonly int TargetUartRead(Span<byte> buffer) => 0;
+    public readonly void TargetUartWrite(ReadOnlySpan<byte> bytes) { }
 }
