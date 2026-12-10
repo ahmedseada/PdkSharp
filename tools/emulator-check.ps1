@@ -17,6 +17,16 @@
 # (GPIO26) and VDD's to 0 before VPP's; it clocks 261 rising edges on GPIO18 (flash: the key, the 16-bit answer, one
 # more: 49; OTP1_2 and OTP2_2: the key and 2 x 16 + 12 bits: 76 each; OTP2_1: the key and 16 + 12: 60); no DAC moves
 # for the refused 'O'.
+# Then a second run, steps 4 and 5 (chipsim's --loop: a part in a Padauk chip's calibration loop on GPIO18 (PA3) and
+# GPIO21 (PA4); --wave and UART2 for the IC's serial port), with VDD's sense at 0.688 V (read as 4.98 V, just under 5 V):
+#   150 ms  'C' IHRC, 5 V, 4 MHz, 7 cycles -> 'A', 8, 0, a trim value and its clock: the part's clock climbs from 3.6 to
+#           4.4 MHz in steps of 100 kHz every 100 ms, so the sweep finds 4 MHz near its 41st value, within 1 kHz;
+#           each of the sweep's 159 steps holds PA4 high in exactly 1 of the part's passes
+#  1900 ms  'C' bandgap, 5 V -> 'A', 8, 0, the first value (a multiple of 0x10) at which PA0 (GPIO22) reads low, which
+#           it does from 1908 ms; its steps hold PA4 high for 1 pass, then 16 each
+#  2000 ms  'X' 5 V -> 'A', 0, 0; the IC's 'U' pulses on PA7 (GPIO23, a 4800 Hz square wave = 9600 baud) from 2010 ms
+#           -> 'D' "Connected @9600 baud\n"; the IC sends "hello\n" (UART2) -> 'D' frames with it; 'D' "hi" from the PC
+#           -> UART2 sends "hi"; 'Q' -> 'A', 0, 0, VDD's DAC to 0
 $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot -Parent
 $chipsim = Join-Path $repo ".tools\chipsim\chipsim.exe"
@@ -103,3 +113,80 @@ $answered = ($log | Where-Object { $_ -match "UART0: .*FREE-PDK" } | Select-Obje
 Write-Host "OK: $($actual.Length) bytes on UART0 as expected; LEDs 1 and 3 lit by 'L'; 'U' $reference / $vdd / $vpp mV;"
 Write-Host "    'O' above the limit refused with no DAC moved; 'P': flash and 3 OTP tries, each VPP then VDD up and VDD then VPP off, 261 clocks, nothing found."
 Write-Host "    first version answer: $answered (the request came at 150.000 ms; the reply's 48 bytes take 4.2 ms at 115200)"
+
+# ---- the second run: 'C' (calibration) and run mode ('X', 'D', 'Q') ----
+$uart2 = Join-Path $out "uart0-steps45.bin"
+$logFile2 = Join-Path $out "chipsim-steps45.log"
+$loops = @()
+$hertz = 3600000
+foreach ($at in 150, 250, 350, 450, 550, 650, 750, 850, 950) {
+    $loops += '--loop'; $loops += "GPIO18,GPIO21=$hertz@$($at)ms"; $hertz += 100000
+}
+& $chipsim esp32 $image --ms 2150 --uart0 $uart2 --adc 'GPIO34=0.688V' --adc 'GPIO35=0V' @loops `
+    --send 'UART0=C\x10\x01\x00\x00\x00\x88\x13\x00\x00\x00\x09\x3d\x00\x07\x00\x00\x00@150ms' `
+    --input GPIO22=high --input GPIO22=low@1908ms `
+    --send 'UART0=C\x10\x03\x00\x00\x00\x88\x13\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00@1900ms' `
+    --send 'UART0=X\x04\x88\x13\x00\x00@2000ms' `
+    --wave GPIO23=4800@2010ms --wave GPIO23=0@2015ms `
+    --send 'UART2=hello\n@2030ms' `
+    --send 'UART0=D\x02hi@2050ms' `
+    --send 'UART0=Q\x00@2080ms' *> $logFile2
+if ($LASTEXITCODE -ne 0) { Get-Content $logFile2; throw "chipsim failed ($LASTEXITCODE)" }
+
+# UART0's bytes as frames: [type][length, 2 bytes][payload]
+$bytes = [IO.File]::ReadAllBytes($uart2)
+$frames = [Collections.Generic.List[object]]::new()
+for ($i = 0; $i -lt $bytes.Length;) {
+    if ($i + 3 -gt $bytes.Length) { throw "a frame cut short at byte $i of $(& $hex $bytes)" }
+    $length = $bytes[$i + 1] + 256 * $bytes[$i + 2]
+    if ($i + 3 + $length -gt $bytes.Length) { throw "a frame cut short at byte $i of $(& $hex $bytes)" }
+    $payload = if ($length -gt 0) { [byte[]]$bytes[($i + 3)..($i + 2 + $length)] } else { [byte[]]@() }
+    $frames.Add([pscustomobject]@{ Type = [char]$bytes[$i]; Payload = $payload })
+    $i += 3 + $length
+}
+$show = ($frames | ForEach-Object { "$($_.Type)[$(if ($_.Payload.Length) { & $hex $_.Payload })]" }) -join " "
+function Frame($n, $type, $length) {
+    if ($frames.Count -le $n -or $frames[$n].Type -ne $type -or $frames[$n].Payload.Length -ne $length) {
+        throw "frame $n is not '$type' with $length bytes: $show"
+    }
+    $frames[$n].Payload
+}
+
+# 'C' IHRC: a value near the 41st, 4 MHz within 1 kHz
+$ihrc = Frame 0 'A' 8
+$trim = [BitConverter]::ToUInt32($ihrc, 0); $clock = [BitConverter]::ToUInt32($ihrc, 4)
+if ($trim -lt 38 -or $trim -gt 52 -or [Math]::Abs([long]$clock - 4000000) -gt 1000) { throw "'C' IHRC answered $trim, $clock Hz" }
+# 'C' bandgap: a multiple of 0x10, after PA0 went low at 1908 ms
+$bandgap = Frame 1 'A' 8
+$value = [BitConverter]::ToUInt32($bandgap, 0)
+if ($value % 16 -ne 0 -or $value -lt 0x20 -or $value -gt 0x70 -or [BitConverter]::ToUInt32($bandgap, 4) -ne 0) {
+    throw "'C' bandgap answered $(& $hex $bandgap)"
+}
+# 'X', then the IC's speed and bytes in 'D' frames, then 'Q'
+[void](Frame 2 'A' 0)
+$connected = [Text.Encoding]::ASCII.GetString((Frame 3 'D' 21))
+if ($connected -ne "Connected @9600 baud`n") { throw "run mode said '$connected'" }
+$received = ""
+$n = 4
+while ($n -lt $frames.Count -and $frames[$n].Type -eq 'D') { $received += [Text.Encoding]::ASCII.GetString($frames[$n].Payload); $n++ }
+if ($received -ne "hello`n") { throw "run mode forwarded '$received': $show" }
+[void](Frame $n 'A' 0)
+if ($frames.Count -ne $n + 1) { throw "more frames than expected: $show" }
+
+# the log: every gate of the IHRC sweep 1 pass, the bandgap's 1 then 16 each; 'hi' on UART2; VDD's DAC off at 'Q'
+$log2 = Get-Content $logFile2
+$passes = @($log2 | Where-Object { $_ -match "\] loop: GPIO21 high in " } |
+    ForEach-Object { [pscustomobject]@{ At = (At $_); Passes = [int]($_ -replace '^.*high in (\d+) pass.*$', '$1') } })
+$sweep = @($passes | Where-Object { $_.At -lt 1900 })
+if ($sweep.Count -ne 159 -or @($sweep | Where-Object { $_.Passes -ne 1 }).Count -ne 0) {
+    throw "the IHRC sweep's gates: $($sweep.Count), passes $(($sweep | ForEach-Object Passes | Sort-Object -Unique) -join ', ')"
+}
+$steps = @($passes | Where-Object { $_.At -ge 1900 -and $_.At -lt 2000 })
+if ($steps.Count -ne 1 + $value / 16 -or $steps[0].Passes -ne 1 -or @($steps | Select-Object -Skip 1 | Where-Object { $_.Passes -ne 16 }).Count -ne 0) {
+    throw "the bandgap's gates: $(($steps | ForEach-Object Passes) -join ', ')"
+}
+if (-not ($log2 | Where-Object { $_ -match "\] UART2: hi" })) { throw "'D' hi did not reach UART2" }
+if (-not ($log2 | Where-Object { $_ -match "\] GPIO26 DAC 0.000 V" -and (At $_) -ge 2080 })) { throw "'Q' did not switch VDD off" }
+
+Write-Host "OK: steps 4-5: 'C' IHRC -> trim $trim at $clock Hz (159 gates of 1 pass each); 'C' bandgap -> 0x$($value.ToString('X2'))"
+Write-Host "    ($($steps.Count) gates: 1 pass, then 16 each); 'X' -> 'Connected @9600 baud', 'hello' forwarded, 'hi' to UART2; 'Q' VDD off."
