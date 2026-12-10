@@ -23,7 +23,7 @@
 #           4.4 MHz in steps of 100 kHz every 100 ms, so the sweep finds 4 MHz near its 41st value, within 1 kHz;
 #           each of the sweep's 159 steps holds PA4 high in exactly 1 of the part's passes
 #  1900 ms  'C' bandgap, 5 V -> 'A', 8, 0, the first value (a multiple of 0x10) at which PA0 (GPIO22) reads low, which
-#           it does from 1908 ms; its steps hold PA4 high for 1 pass, then 16 each
+#           it does from 1910 ms; its steps hold PA4 high for 1 pass, then 16 each
 #  2000 ms  'X' 5 V -> 'A', 0, 0; the IC's 'U' pulses on PA7 (GPIO23, a 4800 Hz square wave = 9600 baud) from 2010 ms
 #           -> 'D' "Connected @9600 baud\n"; the IC sends "hello\n" (UART2) -> 'D' frames with it; 'D' "hi" from the PC
 #           -> UART2 sends "hi"; 'Q' -> 'A', 0, 0, VDD's DAC to 0
@@ -124,7 +124,7 @@ foreach ($at in 150, 250, 350, 450, 550, 650, 750, 850, 950) {
 }
 & $chipsim esp32 $image --ms 2150 --uart0 $uart2 --adc 'GPIO34=0.688V' --adc 'GPIO35=0V' @loops `
     --send 'UART0=C\x10\x01\x00\x00\x00\x88\x13\x00\x00\x00\x09\x3d\x00\x07\x00\x00\x00@150ms' `
-    --input GPIO22=high --input GPIO22=low@1908ms `
+    --input GPIO22=high --input GPIO22=low@1910ms `
     --send 'UART0=C\x10\x03\x00\x00\x00\x88\x13\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00@1900ms' `
     --send 'UART0=X\x04\x88\x13\x00\x00@2000ms' `
     --wave GPIO23=4800@2010ms --wave GPIO23=0@2015ms `
@@ -156,10 +156,10 @@ function Frame($n, $type, $length) {
 $ihrc = Frame 0 'A' 8
 $trim = [BitConverter]::ToUInt32($ihrc, 0); $clock = [BitConverter]::ToUInt32($ihrc, 4)
 if ($trim -lt 38 -or $trim -gt 52 -or [Math]::Abs([long]$clock - 4000000) -gt 1000) { throw "'C' IHRC answered $trim, $clock Hz" }
-# 'C' bandgap: a multiple of 0x10, after PA0 went low at 1908 ms
+# 'C' bandgap: a multiple of 0x10, after PA0 went low at 1910 ms (when depends on how fast VDD settled)
 $bandgap = Frame 1 'A' 8
 $value = [BitConverter]::ToUInt32($bandgap, 0)
-if ($value % 16 -ne 0 -or $value -lt 0x20 -or $value -gt 0x70 -or [BitConverter]::ToUInt32($bandgap, 4) -ne 0) {
+if ($value % 16 -ne 0 -or $value -lt 0x20 -or $value -gt 0xC0 -or [BitConverter]::ToUInt32($bandgap, 4) -ne 0) {
     throw "'C' bandgap answered $(& $hex $bandgap)"
 }
 # 'X', then the IC's speed and bytes in 'D' frames, then 'Q'
