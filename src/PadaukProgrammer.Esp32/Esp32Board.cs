@@ -173,14 +173,16 @@ internal struct Esp32Board : IBoard
 
     public readonly bool Pa0Read() => Pin.Read(Pins.TargetPa0);
 
-    // ---- run mode: UART2 on GPIO22 (TX, to the IC's PA0) and GPIO23 (RX, from its PA7); ChipSharp's Uart has no
-    // autobaud and no close: the speed comes from Pin.PulseIn, and TargetLinesIdle's Pin.Input takes the pins back ----
+    // ---- run mode: UART2 on GPIO22 (TX, to the IC's PA0) and GPIO23 (RX, from its PA7); the IC's speed from
+    // Uart.DetectBaud (the ESP32 UART's autobaud hardware times the character), Uart.Close at the end ----
 
     private const int TargetUartPort = 2;
 
-    public readonly int TargetLowPulse(int timeoutMicroseconds) => Pin.PulseIn(Pins.TargetPa7, false, timeoutMicroseconds);
-
     public readonly void TargetUartOpen(int baud) => Uart.Open(TargetUartPort, Pins.TargetPa0, Pins.TargetPa7, baud);
+
+    public readonly int TargetDetectBaud(int timeoutMicroseconds) => Uart.DetectBaud(TargetUartPort, timeoutMicroseconds);
+
+    public readonly void TargetUartClose() => Uart.Close(TargetUartPort);
 
     public readonly int TargetUartRead(Span<byte> buffer) => Uart.Read(TargetUartPort, buffer);
 

@@ -139,11 +139,18 @@ public interface IBoard
 
     // ---- run mode (step 5): the IC's serial port, its PA7 sending (the board's RX), its PA0 receiving (the board's TX) ----
 
-    /// <summary>The length of the next low pulse on PA7, in microseconds; 0 when none ended within <paramref name="timeoutMicroseconds"/>.</summary>
-    int TargetLowPulse(int timeoutMicroseconds);
-
-    /// <summary>The board's UART on PA7 (RX) and PA0 (TX) at <paramref name="baud"/>, 8N1. <see cref="TargetLinesIdle"/> releases its pins.</summary>
+    /// <summary>The board's UART on PA7 (RX) and PA0 (TX) at <paramref name="baud"/>, 8N1.</summary>
     void TargetUartOpen(int baud);
+
+    /// <summary>
+    /// Waits up to <paramref name="timeoutMicroseconds"/> for the IC's next character on the open UART, finds the IC's
+    /// speed from it and runs the UART at that speed (ChipSharp's <c>Uart.DetectBaud</c>: the standard speed within 3 %
+    /// of the one measured, else that one); the character itself is dropped. 0 when none came: the speed stays.
+    /// </summary>
+    int TargetDetectBaud(int timeoutMicroseconds);
+
+    /// <summary>Stops the UART and releases its pins (inputs, no pull); nothing when it is not open.</summary>
+    void TargetUartClose();
 
     /// <summary>The bytes the IC sent, as many as fit; 0 when none. Never waits.</summary>
     int TargetUartRead(Span<byte> buffer);

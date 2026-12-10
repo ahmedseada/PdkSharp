@@ -23,28 +23,27 @@ namespace PadaukProgrammer;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The IC's program is expected to send 'U' (0x55) first, as for the Easy PDK: its bits alternate, so each of its low
-/// pulses is one bit long. The board measures low pulses on PA7 (<see cref="IBoard.TargetLowPulse"/>); two in a row
-/// within a quarter of each other give the bit time, the speed is that or the standard speed within 6 % of it, the
-/// rest of the 'U' is let pass, and the board's UART opens at that speed. The PC then gets "Connected @&lt;baud&gt;
-/// baud\n" in a 'D' frame, and every byte from the IC in 'D' frames after it; 'D' frames from the PC go to the IC.
+/// The IC's program is expected to send 'U' (0x55) first, as for the Easy PDK: its bits alternate. Once VDD is up the
+/// board's UART opens (at any speed), and the board times the IC's next character on PA7 and runs the UART at its speed
+/// (<see cref="IBoard.TargetDetectBaud"/>: the standard speed within 3 %, else the one measured; on the ESP32 its
+/// UART's autobaud hardware). The PC then gets "Connected @&lt;baud&gt; baud\n" in a 'D' frame, and every byte from the
+/// IC after that character in 'D' frames; 'D' frames from the PC go to the IC.
 /// </para>
 /// <para>
-/// 'Q', a new 'X', and any IC command stop it: the UART's pins released, VDD off. The supplies' quiet switch-off does not
+/// 'Q', a new 'X', and any IC command stop it: the UART closed and its pins released, VDD off. The supplies' quiet switch-off does not
 /// apply while the IC runs (easypdkprog sends nothing while it shows the IC's output).
 /// </para>
 /// </remarks>
 public static class RunMode
 {
-    /// <summary>How long one look for a low pulse may wait, so the PC's frames are not kept waiting.</summary>
-    public const int PulseWaitMicroseconds = 3000;
+    /// <summary>How long one look for the IC's character may wait, so the PC's frames are not kept waiting.</summary>
+    public const int DetectWaitMicroseconds = 3000;
 
-    /// <summary>The speeds a measured one snaps to when within 6 %.</summary>
-    private static ReadOnlySpan<int> StandardBauds => [1200, 2400, 4800, 9600, 14400, 19200, 28800, 38400, 57600, 76800, 115200, 230400, 460800];
+    /// <summary>The speed the UART opens at before the IC's is known (any: the detection replaces it).</summary>
+    public const int OpenBaud = 115200;
 
     private static bool _running;
     private static int _baud;          // 0 while the IC's first character is awaited
-    private static int _firstPulse;    // the first low pulse of a pair, in microseconds
 
     /// <summary>True from 'X' to 'Q'.</summary>
     public static bool Running => _running;
@@ -52,7 +51,7 @@ public static class RunMode
     /// <summary>The IC's serial speed once found; 0 before.</summary>
     public static int Baud => _baud;
 
-    /// <summary>'X': VDD on at <paramref name="vddMillivolts"/> (VPP off), PA7 watched for the IC's first character. False when VDD fails (everything off).</summary>
+    /// <summary>'X': VDD on at <paramref name="vddMillivolts"/> (VPP off), then the UART open (not before: it would drive an unpowered IC's PA0), PA7 watched for the IC's first character. False when VDD fails (everything off).</summary>
     public static bool Start<TBoard>(ref TBoard board, int vddMillivolts)
         where TBoard : struct, IBoard
     {
@@ -64,9 +63,9 @@ public static class RunMode
             return false;
         }
 
+        board.TargetUartOpen(OpenBaud);
         _running = true;
         _baud = 0;
-        _firstPulse = 0;
         return true;
     }
 
@@ -81,7 +80,8 @@ public static class RunMode
 
         _running = false;
         _baud = 0;
-        board.TargetLinesIdle();   // releases the UART's pins too
+        board.TargetUartClose();
+        board.TargetLinesIdle();
         Supplies.Off(ref board);
     }
 
@@ -104,23 +104,14 @@ public static class RunMode
             return board.TargetUartRead(received);
         }
 
-        var pulse = board.TargetLowPulse(PulseWaitMicroseconds);
-        if (pulse <= 0)
+        var baud = board.TargetDetectBaud(DetectWaitMicroseconds);
+        if (baud <= 0)
         {
             return 0;
         }
 
-        if (_firstPulse == 0 || Math.Abs(pulse - _firstPulse) * 4 > _firstPulse)
-        {
-            _firstPulse = pulse;   // the first of a pair, or a pair that disagrees: start again from this one
-            return 0;
-        }
-
-        var bitMicroseconds = (pulse + _firstPulse) / 2.0;
-        _baud = Snap((int)Math.Round(1000000 / bitMicroseconds));
-        board.DelayMicroseconds((int)Math.Ceiling(10 * 1000000.0 / _baud));   // the rest of the 'U' passes
-        board.TargetUartOpen(_baud);
-        connected = _baud;
+        _baud = baud;
+        connected = baud;
         return 0;
     }
 
@@ -134,24 +125,9 @@ public static class RunMode
         }
     }
 
-    /// <summary>The standard speed within 6 % of <paramref name="baud"/>, or the speed as measured.</summary>
-    public static int Snap(int baud)
-    {
-        foreach (var standard in StandardBauds)
-        {
-            if (Math.Abs(baud - standard) * 100 <= standard * 6)
-            {
-                return standard;
-            }
-        }
-
-        return baud;
-    }
-
     internal static void Reset()
     {
         _running = false;
         _baud = 0;
-        _firstPulse = 0;
     }
 }

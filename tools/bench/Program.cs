@@ -121,8 +121,9 @@ internal struct BenchBoard : IBoard
     }
 
     public readonly void Pa4Write(bool high) => Pin.Write(21, high);
-    public readonly int TargetLowPulse(int timeoutMicroseconds) => 0;
     public readonly void TargetUartOpen(int baud) { }
+    public readonly int TargetDetectBaud(int timeoutMicroseconds) => 0;
+    public readonly void TargetUartClose() { }
     public readonly int TargetUartRead(Span<byte> buffer) => 0;
     public readonly void TargetUartWrite(ReadOnlySpan<byte> bytes) { }
 }
