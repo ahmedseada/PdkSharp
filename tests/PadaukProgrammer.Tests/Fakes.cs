@@ -137,6 +137,20 @@ internal sealed class BoardState
     public int InterruptsOffDepth { get; set; }
 
     public int InterruptsOffCount { get; set; }
+
+    /// <summary>A board method that throws (as ChipSharp throws for a wrong pin or bus) after <see cref="FailAfter"/> calls.</summary>
+    public string? FailOn { get; set; }
+
+    public int FailAfter { get; set; }
+
+    public void Maybe(string method)
+    {
+        if (method == FailOn && FailAfter-- <= 0)
+        {
+            FailOn = null;
+            throw new ArgumentOutOfRangeException("pin", $"the fake board's {method} failed");
+        }
+    }
 }
 
 /// <summary>
@@ -187,7 +201,11 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
 
     public void SetControl(Supply supply, int step) => state.Analog.Set(supply, step);
 
-    public int MeasureMillivolts(Supply supply) => state.Analog.MeasureMillivolts(supply);
+    public int MeasureMillivolts(Supply supply)
+    {
+        state.Maybe(nameof(MeasureMillivolts));
+        return state.Analog.MeasureMillivolts(supply);
+    }
 
     public int ReferenceMillivolts => 3300;
 
@@ -262,6 +280,7 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
     public bool DataRead()
     {
         Call();
+        state.Maybe(nameof(DataRead));
         var lines = state.Lines;
         return lines.DataIsOutput ? lines.DataLevel : lines.Ic is { Drives: true } ic && ic.Data;   // else the pull-down
     }

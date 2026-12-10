@@ -79,6 +79,16 @@ tools/                        setup-chipsharp.ps1, build.ps1, emulator-check.ps1
   readings averaged, and waits 2 ms after each change. The ESP32's ADC is accurate to a few percent only: the meter
   checks below find out how far; the ADS1115 is the fix if it is too far.
 
+### When something fails
+ChipSharp's DACs (and PWM outputs) keep their last value when a program stops, so a failure must never stop the
+program with VPP or VDD up. Every command runs inside try/catch (ChipSharp catches .NET's exceptions on the chips with
+a heap, the ESP32 among them, including its own checks of pins, buses and indexes): on any exception the supplies go
+off, the target's lines are released, and the PC gets an error frame; the firmware goes on answering. A catch cannot
+cover a stack overflow, a CPU fault or a hang (ChipSharp stops the watchdogs): then the DACs keep driving, and the 220k
+pull-downs cannot pull against them (they hold the op-amps' inputs at 0 V only while the DACs are off: at power-up and
+reset). The LEDs are lit while a supply is on: if they stay lit and the programmer no longer answers, unplug the 15 V
+source, then the board.
+
 ### Programming flash ICs (step 3)
 `Padauk.cs` follows free-pdk's fpdk.c: enter with the command's entry pair (VPP, 100 us, VDD, 500 us: the IC resets into
 programming mode as VDD comes up with VPP at least 2 V above it), the key 0xA5A5A5A0 + command (read 6, write 7, erase 3;
@@ -134,8 +144,10 @@ released, the projects switch to `<PackageReference Include="ChipSharp.Hardware"
 tool.
 
 Step 1's numbers: the ESP32 image is 12 KB (iram 9.9 KB of 128 KB, dram 10.8 KB of 192 KB with the 8 KB IC buffer).
-Step 2's ESP32 firmware uses ChipSharp's `Dac`, which is being added to ChipSharp: it builds once that is in the
-ChipSharp checkout (and the tool rebuilt with `tools\setup-chipsharp.ps1`).
+Steps 2 and 3 (with ChipSharp 51dfa44, its `Dac`): 40 KB (iram 33.3 KB, dram 15.9 KB and the 128 KB heap the
+failure handling's try/catch needs). `tools\emulator-check.ps1` runs it in chipsim with fixed sense voltages: the
+step-1 frames, 'U', an 'O' above the limit refused with no DAC moved, and 'P' with an empty socket (VPP's DAC then
+VDD's, the 49 clocks of the key and its answer, VDD's DAC off then VPP's, "nothing found").
 
 ## The classic ESP32 board (ESP32-DevKitC and its 30/38-pin clones, ChipSharp target `esp32-devkitc`)
 
