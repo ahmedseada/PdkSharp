@@ -33,9 +33,9 @@ namespace PadaukProgrammer;
 /// <para>
 /// Steps 1 to 3 answer 'I' (the version), 'L' (LEDs), 'B' (the button), 'S' and 'G' (the IC buffer), 'O' (set VDD
 /// and VPP, regulated: <see cref="Supplies"/>), 'U' (measure them), 'Q', and for the flash ICs 'P' (probe), 'R'
-/// (read), 'Z' (blank check), 'E' (erase), 'W' (write) and 'V' (verify) (<see cref="Padauk"/>); an OTP IC gets the
-/// result <see cref="Protocol.ErrorUnknown"/> ("FPDK_ERROR: unknown") until its step. 'C' and 'X' get an
-/// <see cref="Protocol.Error"/> frame ("Calibration failed", "Could not start IC"); 'D' is never answered.
+/// (read), 'Z' (blank check), 'E' (erase: flash ICs only), 'W' (write) and 'V' (verify) for the flash and OTP ICs
+/// (<see cref="Padauk"/>; an OTP3_1 IC gets <see cref="Protocol.ErrorUnknown"/>, "FPDK_ERROR: unknown"); 'C' (calibrate:
+/// <see cref="Calibration"/>); 'X', 'Q' and 'D' (run mode: <see cref="RunMode"/>), 'D' never answered.
 /// </para>
 /// <para>
 /// The supplies are off from <see cref="Start"/> on, and go off again whenever setting them fails. 'O' lights all the
@@ -101,6 +101,7 @@ public static class Engine
         _lastByteAt = 0;
         _lastFrameAt = 0;
         Supplies.Reset();
+        RunMode.Reset();
         new Span<byte>(IcBuffer).Fill(0xFF);
     }
 
@@ -117,11 +118,12 @@ public static class Engine
         var now = board.Milliseconds;
         if (count <= 0)
         {
-            if (Supplies.On && now - _lastFrameAt > QuietMilliseconds)
+            if (!RunMode.Running && Supplies.On && now - _lastFrameAt > QuietMilliseconds)
             {
                 SuppliesOff(ref board);   // the PC went quiet (see the remarks)
             }
 
+            ServeRunModeSafely(ref link, ref board);
             return;
         }
 
@@ -142,6 +144,35 @@ public static class Engine
                 _lastFrameAt = now;
                 Run(Frame[0], new ReadOnlySpan<byte>(Frame, 2, length), ref link, ref board);
             }
+        }
+
+        ServeRunModeSafely(ref link, ref board);
+    }
+
+    // run mode: the IC's speed found ("Connected @<baud> baud\n"), then its bytes, in 'D' frames
+    private static void ServeRunMode<TLink, TBoard>(ref TLink link, ref TBoard board)
+        where TLink : struct, IHostLink
+        where TBoard : struct, IBoard
+    {
+        if (!RunMode.Running)
+        {
+            return;
+        }
+
+        Span<byte> received = stackalloc byte[64];
+        var count = RunMode.Poll(ref board, received, out var connected);
+        if (connected != 0)
+        {
+            Span<byte> text = stackalloc byte[40];
+            var length = Append(text, 0, "Connected @"u8);
+            length = AppendDecimal(text, length, connected);
+            length = Append(text, length, " baud\n"u8);
+            Send(ref link, Protocol.DebugData, text.Slice(0, length));
+        }
+
+        if (count > 0)
+        {
+            Send(ref link, Protocol.DebugData, received.Slice(0, count));
         }
     }
 
@@ -164,11 +195,27 @@ public static class Engine
 
     /// <summary>
     /// Everything off and released, each step on its own so that one that fails does not keep the next from running:
-    /// VDD and VPP off, the target's lines inputs, the LEDs off.
+    /// run mode stopped, the counter closed, VDD and VPP off, the target's lines inputs, the LEDs off.
     /// </summary>
     public static void SafeState<TBoard>(ref TBoard board)
         where TBoard : struct, IBoard
     {
+        try
+        {
+            RunMode.Stop(ref board);
+        }
+        catch (Exception)
+        {
+        }
+
+        try
+        {
+            board.CounterClose();
+        }
+        catch (Exception)
+        {
+        }
+
         try
         {
             Supplies.Off(ref board);
@@ -191,6 +238,21 @@ public static class Engine
         }
         catch (Exception)
         {
+        }
+    }
+
+    // run mode's share of the loop, made safe as a command is
+    private static void ServeRunModeSafely<TLink, TBoard>(ref TLink link, ref TBoard board)
+        where TLink : struct, IHostLink
+        where TBoard : struct, IBoard
+    {
+        try
+        {
+            ServeRunMode(ref link, ref board);
+        }
+        catch (Exception)
+        {
+            SafeState(ref board);
         }
     }
 
@@ -233,6 +295,7 @@ public static class Engine
 
             case Protocol.ProbeIc:
             {
+                RunMode.Stop(ref board);
                 // four u32: the IC's response (0 for none), the VPP and VDD used, and the IC type
                 var response = Padauk.Probe(ref board, out var type);
                 Span<byte> result = stackalloc byte[16];
@@ -249,10 +312,12 @@ public static class Engine
             case Protocol.ReadIc:
             case Protocol.WriteIc:
             case Protocol.VerifyIc:
+                RunMode.Stop(ref board);
                 RunIcCommand(command, payload, ref link, ref board);
                 break;
 
             case Protocol.SetVoltages:
+                RunMode.Stop(ref board);
                 SetVoltages(payload, ref link, ref board);
                 break;
 
@@ -267,17 +332,59 @@ public static class Engine
                 break;
             }
 
+            case Protocol.CalibrateIc:
+            {
+                // four u32: the kind (1 IHRC, 2 ILRC, 3 bandgap), VDD in mV, the clock wanted in Hz, the loop's cycles;
+                // answers two u32: the trim value and the clock it gave; an error frame when it fails
+                if (payload.Length < 16)
+                {
+                    SendError(ref link);
+                    break;
+                }
+
+                RunMode.Stop(ref board);
+                var done = Calibration.Run(ref board, (int)Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(payload), 255),
+                    Millivolts(payload, 4), Millivolts(payload, 8), Millivolts(payload, 12), out var value, out var clock);
+                board.SetLeds(0);
+                if (!done)
+                {
+                    SendError(ref link);
+                    break;
+                }
+
+                Span<byte> result = stackalloc byte[8];
+                BinaryPrimitives.WriteUInt32LittleEndian(result, (uint)value);
+                BinaryPrimitives.WriteUInt32LittleEndian(result.Slice(4), (uint)clock);
+                Send(ref link, Protocol.Ack, result);
+                break;
+            }
+
+            case Protocol.ExecuteIc:
+                // a u32: VDD in mV; the IC runs, its serial port forwarded (RunMode)
+                if (payload.Length < 4 || !RunMode.Start(ref board, Millivolts(payload, 0)))
+                {
+                    board.SetLeds(0);
+                    SendError(ref link);
+                    break;
+                }
+
+                board.SetLeds(0b100);
+                Send(ref link, Protocol.Ack, ReadOnlySpan<byte>.Empty);
+                break;
+
             case Protocol.StopIc:
-                // nothing runs yet, so nothing to stop
+                RunMode.Stop(ref board);
+                SuppliesOff(ref board);
                 Send(ref link, Protocol.Ack, ReadOnlySpan<byte>.Empty);
                 break;
 
             case Protocol.DebugDataCommand:
-                // bytes for a running IC's serial port: none runs yet; the PC expects no answer
+                // bytes for the running IC's serial port; the PC expects no answer
+                RunMode.Send(ref board, payload);
                 break;
 
             default:
-                // 'C', 'X' (not in this step) and every unknown command
+                // every unknown command
                 SendError(ref link);
                 break;
         }
@@ -463,6 +570,26 @@ public static class Engine
     {
         part.CopyTo(text.Slice(length));
         return length + part.Length;
+    }
+
+    // a number from 0 up in decimal
+    private static int AppendDecimal(Span<byte> text, int length, int number)
+    {
+        Span<byte> digits = stackalloc byte[10];
+        var count = 0;
+        do
+        {
+            digits[count++] = (byte)('0' + number % 10);
+            number /= 10;
+        }
+        while (number > 0);
+
+        while (count > 0)
+        {
+            text[length++] = digits[--count];
+        }
+
+        return length;
     }
 
     // a number from 0 to 999 in decimal

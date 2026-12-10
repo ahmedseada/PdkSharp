@@ -74,12 +74,22 @@ internal sealed class AnalogStage
 
     public int[] Step { get; } = new int[2];
 
+    /// <summary>The stage's time constant (an RC filter's), in microseconds; 0: it follows its control at once (a DAC).</summary>
+    public double LagMicroseconds { get; set; }
+
+    /// <summary>The board's clock, for the lag (the fake board sets it).</summary>
+    public Func<long>? Now { get; set; }
+
+    private readonly double[] _from = new double[2];   // where each output was when its control last changed
+    private readonly long[] _since = new long[2];       // and when
+
     /// <summary>The highest true output each supply has had, in volts.</summary>
     public double[] Highest { get; } = new double[2];
 
     public List<(Supply Supply, int Step)> Moves { get; } = [];
 
-    public double TrueVolts(Supply supply)
+    // where the output goes at the present step
+    private double Settled(Supply supply)
     {
         if (SupplyVolts <= 0)
         {
@@ -91,12 +101,26 @@ internal sealed class AnalogStage
         return Math.Min(SupplyVolts - HeadroomVolts, Math.Max(FloorVolts, ideal));
     }
 
+    public double TrueVolts(Supply supply)
+    {
+        var target = Settled(supply);
+        if (LagMicroseconds <= 0 || Now is null)
+        {
+            return target;
+        }
+
+        var elapsed = (Now() - _since[(int)supply]) / 1000.0;
+        return target + (_from[(int)supply] - target) * Math.Exp(-elapsed / LagMicroseconds);
+    }
+
     /// <summary>Told each time a supply changes (the fake target in the socket), with the true VDD and VPP.</summary>
     public Action<double, double>? Changed { get; set; }
 
     public void Set(Supply supply, int step)
     {
         Assert.InRange(step, 0, Steps - 1);
+        _from[(int)supply] = TrueVolts(supply);
+        _since[(int)supply] = Now?.Invoke() ?? 0;
         Step[(int)supply] = step;
         Moves.Add((supply, step));
         Highest[(int)supply] = Math.Max(Highest[(int)supply], TrueVolts(supply));
@@ -132,11 +156,20 @@ internal sealed class BoardState
 
     public AnalogStage Analog { get; } = new();
 
+    /// <summary>What the board says its stages take to settle (the ESP32's DAC stage: 1 ms here).</summary>
+    public int SettleMicroseconds { get; set; } = 1000;
+
+    public int SenseToleranceMillivolts { get; set; } = 5;
+
+    public int LineWriteMicroseconds { get; set; }
+
     public TargetLines Lines { get; } = new();
 
     public int InterruptsOffDepth { get; set; }
 
-    public int InterruptsOffCount { get; set; }
+    public bool CounterOpen { get; set; }
+
+    public bool UartOpen { get; set; }
 
     /// <summary>A board method that throws (as ChipSharp throws for a wrong pin or bus) after <see cref="FailAfter"/> calls.</summary>
     public string? FailOn { get; set; }
@@ -151,6 +184,10 @@ internal sealed class BoardState
             throw new ArgumentOutOfRangeException("pin", $"the fake board's {method} failed");
         }
     }
+
+    public int UartBaud { get; set; }
+
+    public int InterruptsOffCount { get; set; }
 }
 
 /// <summary>
@@ -167,11 +204,15 @@ internal sealed class TargetLines
 
     public bool DataLevel { get; set; }
 
-    public FakePadauk? Ic { get; set; }
+    public bool Pa4IsOutput { get; set; }
+
+    public bool Pa4Level { get; set; }
+
+    public IFakeIc? Ic { get; set; }
 
     public List<string> Contentions { get; } = [];
 
-    public bool Idle => !ClockIsOutput && !DataIsOutput;
+    public bool Idle => !ClockIsOutput && !DataIsOutput && !Pa4IsOutput;
 
     public void CheckContention(string where)
     {
@@ -209,7 +250,11 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
 
     public int ReferenceMillivolts => 3300;
 
-    public int SettleMicroseconds => 1000;
+    public int SettleMicroseconds => state.SettleMicroseconds;
+
+    public int SenseToleranceMillivolts => state.SenseToleranceMillivolts;
+
+    public int LineWriteMicroseconds => state.LineWriteMicroseconds;
 
     public void DelayMicroseconds(int microseconds) => state.Nanoseconds += microseconds * 1000L;
 
@@ -219,6 +264,8 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
         var lines = state.Lines;
         lines.DataIsOutput = false;
         lines.ClockIsOutput = false;
+        lines.Pa4IsOutput = false;
+        state.UartOpen = false;   // Pin.Input on its pins takes them back
         if (lines.ClockHigh)
         {
             lines.ClockHigh = false;   // the pull-down takes the clock low
@@ -246,7 +293,7 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
         lines.ClockHigh = high;
         if (high)
         {
-            lines.Ic?.Rising(lines.DataIsOutput ? lines.DataLevel : null, state.Nanoseconds);
+            lines.Ic?.Rising(lines, state.Nanoseconds);
             lines.CheckContention("a rising clock edge");
         }
         else
@@ -285,6 +332,25 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
         return lines.DataIsOutput ? lines.DataLevel : lines.Ic is { Drives: true } ic && ic.Data;   // else the pull-down
     }
 
+    public void Pa4Output()
+    {
+        Call();
+        state.Lines.Pa4IsOutput = true;
+        state.Lines.Pa4Level = false;
+    }
+
+    public void Pa4Write(bool high)
+    {
+        Call();
+        var lines = state.Lines;
+        Assert.True(lines.Pa4IsOutput, "PA4 written while it is not an output");
+        if (high != lines.Pa4Level)
+        {
+            lines.Pa4Level = high;
+            lines.Ic?.Pa4Changed(high, state.Nanoseconds);
+        }
+    }
+
     public int InterruptsOff()
     {
         state.InterruptsOffDepth++;
@@ -299,6 +365,94 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
         Assert.True(state.InterruptsOffDepth >= 0, "interrupts restored more often than turned off");
     }
 
+    // ---- calibration: the IC's loop, if it runs one, answers the counter ----
+
+    public void CounterOpen()
+    {
+        Call();
+        Assert.False(state.Lines.ClockIsOutput, "PA3 counted while the programmer drives it");
+        state.CounterOpen = true;
+    }
+
+    public int CounterMeasure(int microseconds)
+    {
+        state.Maybe(nameof(CounterMeasure));
+        Assert.True(state.CounterOpen, "a measurement before CounterOpen");
+        state.Nanoseconds += microseconds * 1000L;
+        var loop = RunningLoop();
+        return loop is null ? 0 : (int)Math.Floor(loop.Pa3Hertz * microseconds / 1e6);
+    }
+
+    public bool CounterGate(int periods, int timeoutMicroseconds)
+    {
+        Assert.True(state.CounterOpen, "a gate before CounterOpen");
+        Assert.True(periods > 0, "a gate of no periods");
+        var loop = RunningLoop();
+        if (loop is null)
+        {
+            state.Nanoseconds += timeoutMicroseconds * 1000L;
+            return false;
+        }
+
+        // to the next falling edge, then the periods
+        state.Nanoseconds += (long)((periods + 1) * 1e9 / loop.Pa3Hertz);
+        loop.Step(periods);
+        return true;
+    }
+
+    public void CounterClose()
+    {
+        Call();
+        state.CounterOpen = false;
+    }
+
+    public bool Pa0Read()
+    {
+        Call();
+        return RunningLoop() is { } loop && loop.Pa0;
+    }
+
+    // ---- run mode: the IC's serial port, if it runs one ----
+
+    public int TargetLowPulse(int timeoutMicroseconds)
+    {
+        var serial = RunningSerial();
+        var pulse = serial?.NextLowPulse() ?? 0;
+        state.Nanoseconds += (pulse > 0 ? pulse : timeoutMicroseconds) * 1000L;
+        return pulse;
+    }
+
+    public void TargetUartOpen(int baud)
+    {
+        Call();
+        state.UartOpen = true;
+        state.UartBaud = baud;
+        if (RunningSerial() is { } serial)
+        {
+            serial.OpenedAt = baud;
+        }
+    }
+
+    public int TargetUartRead(Span<byte> buffer)
+    {
+        state.Maybe(nameof(TargetUartRead));
+        Assert.True(state.UartOpen, "the UART read before it is open");
+        var serial = RunningSerial();
+        return serial is not null && serial.OpenedAt == serial.Baud ? serial.Read(buffer) : 0;
+    }
+
+    public void TargetUartWrite(ReadOnlySpan<byte> bytes)
+    {
+        Assert.True(state.UartOpen, "the UART written before it is open");
+        RunningSerial()?.Received.AddRange(bytes.ToArray());
+    }
+
+    private FakeSerial? RunningSerial() =>
+        state.Lines.Ic is { Running: true, Serial: { } serial } ? serial : null;
+
+    private FakeCalibrationLoop? RunningLoop() =>
+        state.Lines.Ic is { Running: true, Loop: { } loop } ? loop : null;
+
     private void Call() => state.Nanoseconds += state.LineCallNanoseconds;
 }
 
@@ -309,8 +463,9 @@ internal sealed class Session
     private FakeLink _link;
     private FakeBoard _board;
 
-    public Session(Action<AnalogStage>? analog = null, FakePadauk? ic = null)
+    public Session(Action<AnalogStage>? analog = null, IFakeIc? ic = null)
     {
+        Board.Analog.Now = () => Board.Nanoseconds;
         analog?.Invoke(Board.Analog);
         if (ic is not null)
         {

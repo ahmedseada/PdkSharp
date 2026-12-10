@@ -5,6 +5,28 @@
 
 namespace PadaukProgrammer.Tests;
 
+/// <summary>An IC in the socket, as the fake board's lines and supplies drive it.</summary>
+internal interface IFakeIc
+{
+    bool Drives { get; }
+
+    bool Data { get; }
+
+    bool Running { get; }
+
+    FakeCalibrationLoop? Loop { get; }
+
+    FakeSerial? Serial { get; }
+
+    void Supplies(double vdd, double vpp);
+
+    void Rising(TargetLines lines, long nanoseconds);
+
+    void Falling(long nanoseconds);
+
+    void Pa4Changed(bool level, long nanoseconds);
+}
+
 /// <summary>
 /// A flash Padauk IC (a PFS154 by default) in the socket, as its programming interface behaves:
 /// <list type="bullet">
@@ -22,7 +44,7 @@ namespace PadaukProgrammer.Tests;
 /// It drives the data line from the rising edge of the first bit it sends to the falling edge of its last one; the board
 /// records a contention when the programmer drives the line then.
 /// </summary>
-internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits = 14, int addressBits = 13)
+internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits = 14, int addressBits = 13) : IFakeIc
 {
     private enum Phase { Off, Running, Key, Answer, ReadAddress, ReadData, ReadTurn, WriteBits, WritePulses, WriteLast, Erase, Ignoring }
 
@@ -67,6 +89,18 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
 
     public bool Drives { get; private set; }
 
+    /// <summary>The calibration loop easypdkprog wrote into it, which it runs when powered with VPP off; null: none.</summary>
+    public FakeCalibrationLoop? Loop { get; set; }
+
+    /// <summary>Its program's serial port (run mode), which sends from the moment it runs; null: none.</summary>
+    public FakeSerial? Serial { get; set; }
+
+    /// <summary>True while it runs its program (VDD up, not in programming mode).</summary>
+    public bool Running => _phase == Phase.Running;
+
+    /// <summary>VDD the last time it changed while the IC ran its program.</summary>
+    public double RunningVdd { get; private set; }
+
     public bool Data { get; private set; }
 
     public static int FactoryStart => 0x7E0;
@@ -79,6 +113,11 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
         var rising = Vdd < 1.5 && vdd >= 1.5;
         Vdd = vdd;
         Vpp = vpp;
+        if (_phase == Phase.Running && vdd >= 1.0)
+        {
+            RunningVdd = vdd;
+        }
+
         if (vdd < 1.0)
         {
             _phase = Phase.Off;
@@ -96,14 +135,21 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
             else
             {
                 _phase = Phase.Running;   // a normal start: the IC runs its program, the lines are not its interface
+                RunningVdd = vdd;
+                Loop?.Start();
+                Serial?.Start();
             }
         }
     }
 
-    public void Rising(bool? programmer, long nanoseconds)
+    public void Pa4Changed(bool level, long nanoseconds)
+    {
+    }
+
+    public void Rising(TargetLines lines, long nanoseconds)
     {
         _risingAt = nanoseconds;
-        var bit = programmer ?? false;
+        var bit = lines.DataIsOutput && lines.DataLevel;   // a flash IC takes its bits on PA6
         switch (_phase)
         {
             case Phase.Key:
@@ -309,5 +355,108 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
         }
 
         return memory;
+    }
+}
+
+/// <summary>
+/// The calibration loop as the IC runs it (fpdkiccalib.c's): A from 0, the trim register = A, A + 1 in each pass that
+/// sees PA4 high, PA3 toggled once a pass of 7 cycles. The system clock as a function of the trim; the bandgap's
+/// comparator (on PA0) high below a threshold, low from it on.
+/// </summary>
+internal sealed class FakeCalibrationLoop(int kind, Func<int, double> systemClock, int bandgapThreshold = 0x70)
+{
+    public int Kind { get; } = kind;
+
+    public int Trim { get; private set; }
+
+    /// <summary>False: PA4's high is too low for the IC to read (its VIH), so the trim never moves.</summary>
+    public bool SeesPa4High { get; set; } = true;
+
+    public List<int> Gates { get; } = [];
+
+    public void Start() => Trim = 0;
+
+    /// <summary>The system clock at the trim now, in Hz.</summary>
+    public double SystemClock => systemClock(Trim);
+
+    /// <summary>PA3's frequency: one period a pass of 7 cycles.</summary>
+    public double Pa3Hertz => SystemClock / 7;
+
+    public bool Pa0 => Trim < bandgapThreshold;
+
+    public void Step(int passes)
+    {
+        Gates.Add(passes);
+        if (SeesPa4High)
+        {
+            Trim = (Trim + passes) & 0xFF;
+        }
+    }
+}
+
+/// <summary>
+/// The IC program's serial port in run mode: at <paramref name="baud"/>, it sends the bytes given from the moment it
+/// runs ('U' first, for the programmer to find the speed), and keeps what it receives. Its low pulses are the bits' as
+/// the board would time them, rounded to whole microseconds.
+/// </summary>
+internal sealed class FakeSerial(int baud, byte[] sends)
+{
+    private int _pulse;     // the next low pulse of the first byte to give
+    private int _sent;      // bytes of `sends` delivered through the UART
+
+    public int Baud { get; } = baud;
+
+    public List<byte> Received { get; } = [];
+
+    /// <summary>The speed the board's UART was opened at; 0: not open.</summary>
+    public int OpenedAt { get; set; }
+
+    public void Start()
+    {
+        _pulse = 0;
+        _sent = 0;
+        OpenedAt = 0;
+    }
+
+    /// <summary>The next low pulse of the first byte (its start bit and its 0 bits, LSB first), in microseconds; 0 after them.</summary>
+    public int NextLowPulse()
+    {
+        var bits = new List<int>();   // lengths of the low runs, in bits
+        var frame = (sends.Length > 0 ? sends[0] : 0xFF) << 1 | 0x200;   // start bit 0, 8 data bits, stop bit 1
+        var run = 0;
+        for (var b = 0; b < 10; b++)
+        {
+            if (((frame >> b) & 1) == 0)
+            {
+                run++;
+            }
+            else if (run > 0)
+            {
+                bits.Add(run);
+                run = 0;
+            }
+        }
+
+        if (_pulse >= bits.Count)
+        {
+            return 0;
+        }
+
+        return (int)Math.Round(bits[_pulse++] * 1e6 / Baud);
+    }
+
+    /// <summary>What the UART has received of the IC's bytes since it opened (the first byte passed before it did).</summary>
+    public int Read(Span<byte> buffer)
+    {
+        if (OpenedAt == 0)
+        {
+            return 0;
+        }
+
+        _sent = Math.Max(_sent, 1);
+        var count = Math.Min(buffer.Length, sends.Length - _sent);
+        sends.AsSpan(_sent, count).CopyTo(buffer);
+        _sent += count;
+        return count;
     }
 }

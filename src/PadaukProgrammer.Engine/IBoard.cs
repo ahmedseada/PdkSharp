@@ -1,5 +1,7 @@
 // Padauk programmer. Copyright (C) 2026 Ahmed Seada. GPL-3.0-or-later: see Protocol.cs and LICENSE.
 
+using System;
+
 namespace PadaukProgrammer;
 
 /// <summary>The two supplies a programmer makes for the target: its VDD, and VPP on its PA5.</summary>
@@ -55,8 +57,24 @@ public interface IBoard
     /// <summary>What 'U' reports as the reference: the board's measurement reference, in millivolts (3300 on the ESP32).</summary>
     int ReferenceMillivolts { get; }
 
-    /// <summary>How long a stage takes to settle after its control output changes, in microseconds.</summary>
+    /// <summary>
+    /// How long a stage takes to settle after its control output changes, in microseconds (a DAC: under a millisecond; PWM
+    /// through an RC filter: milliseconds). The regulation also confirms it by measuring (see <see cref="Supplies"/>).
+    /// </summary>
     int SettleMicroseconds { get; }
+
+    /// <summary>
+    /// How far apart two measurements of a settled supply can be (the measurement's step and noise), in millivolts: the
+    /// regulation's closeness when the control's steps are finer than that (a 12-bit PWM's).
+    /// </summary>
+    int SenseToleranceMillivolts { get; }
+
+    /// <summary>
+    /// What one write of a target line (<see cref="ClockWrite"/>, <see cref="Pa4Write"/>) costs on this board, in
+    /// microseconds: the timed write pulses wait that much less, so that they last what fpdk.c's do (15 us a flash
+    /// write pulse, 30 us an OTP one). 0 when it is well under a microsecond.
+    /// </summary>
+    int LineWriteMicroseconds { get; }
 
     /// <summary>Waits <paramref name="microseconds"/>.</summary>
     void DelayMicroseconds(int microseconds);
@@ -89,4 +107,47 @@ public interface IBoard
 
     /// <summary>Turns them back as they were before <see cref="InterruptsOff"/>.</summary>
     void InterruptsRestore(int state);
+
+    // ---- PA4 as an OTP IC's data input (step 6) ----
+
+    /// <summary>PA4 an output, low.</summary>
+    void Pa4Output();
+
+    /// <summary>Drives PA4 high or low (it is an output).</summary>
+    void Pa4Write(bool high);
+
+    // ---- calibration (step 4): PA3 counted, PA4 gated in step with it, PA0 read ----
+
+    /// <summary>PA3 an input whose rising edges the board counts (the IC drives it in its calibration loop).</summary>
+    void CounterOpen();
+
+    /// <summary>Waits <paramref name="microseconds"/> and returns PA3's rising edges in exactly that time.</summary>
+    int CounterMeasure(int microseconds);
+
+    /// <summary>
+    /// From a falling edge of PA3, holds PA4 high until <paramref name="periods"/> more falling edges have passed, so that
+    /// the IC's loop sees it high in exactly that many passes; PA4 an output, low, before and after. False when PA3 had
+    /// no edge for <paramref name="timeoutMicroseconds"/>.
+    /// </summary>
+    bool CounterGate(int periods, int timeoutMicroseconds);
+
+    /// <summary>PA3 no longer counted (an input still).</summary>
+    void CounterClose();
+
+    /// <summary>PA0's level (an input: the bandgap calibration's comparator output).</summary>
+    bool Pa0Read();
+
+    // ---- run mode (step 5): the IC's serial port, its PA7 sending (the board's RX), its PA0 receiving (the board's TX) ----
+
+    /// <summary>The length of the next low pulse on PA7, in microseconds; 0 when none ended within <paramref name="timeoutMicroseconds"/>.</summary>
+    int TargetLowPulse(int timeoutMicroseconds);
+
+    /// <summary>The board's UART on PA7 (RX) and PA0 (TX) at <paramref name="baud"/>, 8N1. <see cref="TargetLinesIdle"/> releases its pins.</summary>
+    void TargetUartOpen(int baud);
+
+    /// <summary>The bytes the IC sent, as many as fit; 0 when none. Never waits.</summary>
+    int TargetUartRead(Span<byte> buffer);
+
+    /// <summary>Sends <paramref name="bytes"/> to the IC.</summary>
+    void TargetUartWrite(ReadOnlySpan<byte> bytes);
 }

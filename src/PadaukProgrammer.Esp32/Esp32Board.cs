@@ -102,6 +102,14 @@ internal struct Esp32Board : IBoard
     // the DAC, the LM358 (0.3 V/us) with 100 nF on its output, and the divider into the ADC's sampling: 2 ms is ample
     public readonly int SettleMicroseconds => 2000;
 
+    // ADC1 at 12 dB, 16 readings averaged, times the divider's 6: about 10 mV apart for a settled supply
+    public readonly int SenseToleranceMillivolts => 10;
+
+    // ChipSharp's Pin.Write at 40 MHz and the delay's own start: 3-4 us in chipsim. With 3, tools\bench.ps1 measures
+    // the write pulses at 16-17 and 31-32 us (fpdk.c's loop delays on the Easy PDK's 48 MHz STM32: about 15.6 and 31);
+    // 18-19 and 33-35 us without
+    public readonly int LineWriteMicroseconds => 3;
+
     public readonly void DelayMicroseconds(int microseconds) => Timing.DelayMicroseconds(microseconds);
 
     // ---- the target's lines ----
@@ -136,7 +144,45 @@ internal struct Esp32Board : IBoard
 
     public readonly bool DataRead() => Pin.Read(Pins.TargetData);
 
+    public readonly void Pa4Output()
+    {
+        Pin.Write(Pins.TargetPa4, false);
+        Pin.Output(Pins.TargetPa4);
+    }
+
+    public readonly void Pa4Write(bool high) => Pin.Write(Pins.TargetPa4, high);
+
     public readonly int InterruptsOff() => Interrupts.Off();
 
     public readonly void InterruptsRestore(int state) => Interrupts.Restore(state);
+
+    // ---- calibration: ChipSharp's PulseCounter on PA3 (GPIO18, the ESP32's PCNT), PA4 (GPIO21) gated with it ----
+
+    public readonly void CounterOpen()
+    {
+        Pin.Input(Pins.TargetClock, Pull.Down);
+        PulseCounter.Open(Pins.TargetClock);
+    }
+
+    public readonly int CounterMeasure(int microseconds) => PulseCounter.Measure(Pins.TargetClock, microseconds);
+
+    public readonly bool CounterGate(int periods, int timeoutMicroseconds) =>
+        PulseCounter.Gate(Pins.TargetClock, Pins.TargetPa4, periods, timeoutMicroseconds);
+
+    public readonly void CounterClose() => PulseCounter.Close(Pins.TargetClock);
+
+    public readonly bool Pa0Read() => Pin.Read(Pins.TargetPa0);
+
+    // ---- run mode: UART2 on GPIO22 (TX, to the IC's PA0) and GPIO23 (RX, from its PA7); ChipSharp's Uart has no
+    // autobaud and no close: the speed comes from Pin.PulseIn, and TargetLinesIdle's Pin.Input takes the pins back ----
+
+    private const int TargetUartPort = 2;
+
+    public readonly int TargetLowPulse(int timeoutMicroseconds) => Pin.PulseIn(Pins.TargetPa7, false, timeoutMicroseconds);
+
+    public readonly void TargetUartOpen(int baud) => Uart.Open(TargetUartPort, Pins.TargetPa0, Pins.TargetPa7, baud);
+
+    public readonly int TargetUartRead(Span<byte> buffer) => Uart.Read(TargetUartPort, buffer);
+
+    public readonly void TargetUartWrite(ReadOnlySpan<byte> bytes) => Uart.Write(TargetUartPort, bytes);
 }

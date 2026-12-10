@@ -314,15 +314,15 @@ public sealed class PadaukTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void An_OTP_type_is_not_yet_supported_and_nothing_is_powered()
+    public void An_OTP_type_with_a_flash_IC_in_the_socket_is_another_IC()
     {
         var session = WithPfs154(out var ic);
 
         session.Command('R', EasyPdkProg.Read(type: 0x12));   // OTP1_2, a PMS150C
 
-        Assert.Equal(Protocol.ErrorUnknown, Result(session.Answer()));
-        Assert.Empty(ic.Entries);
-        Assert.InRange(session.Board.Analog.Highest[(int)Supply.Vpp], 0, 0.01);
+        Assert.Equal(Protocol.ErrorWrongIc, Result(session.Answer()));
+        Assert.Empty(ic.Commands);   // the OTP key goes on PA4: the PFS154 never sees a key
+        AssertLeftSafe(session);
     }
 
     [Theory]
@@ -376,6 +376,22 @@ public sealed class PadaukTests(ITestOutputHelper output)
         session.Command('W', EasyPdkProg.Write(count: 4));
 
         Assert.InRange((session.Board.Nanoseconds - before) / 1e6, 110, 1000);
+    }
+
+    [Fact]
+    public void Write_pulses_keep_their_15_us_on_a_board_whose_line_writes_take_3_us()
+    {
+        // a board whose line writes take 3 us, and says so (the ESP32 in chipsim: about 4, Esp32Board.LineWriteMicroseconds)
+        var session = WithPfs154(out var ic);
+        session.Board.LineCallNanoseconds = 3000;
+        session.Board.LineWriteMicroseconds = 3;
+        Load(session, Image(8, seed: 3));
+
+        session.Command('W', EasyPdkProg.Write(count: 8));
+
+        Assert.Equal(EasyPdkProg.Pfs154Id, Result(session.Answer()));
+        Assert.NotEmpty(ic.WritePulses);
+        Assert.All(ic.WritePulses, pulse => Assert.InRange(pulse, 15, 16));
     }
 
     [Theory]
