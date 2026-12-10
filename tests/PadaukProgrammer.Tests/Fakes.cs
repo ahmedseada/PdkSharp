@@ -187,6 +187,9 @@ internal sealed class BoardState
 
     public int UartBaud { get; set; }
 
+    /// <summary>VDD's true volts when the target UART last opened (it must not drive an unpowered IC).</summary>
+    public double UartOpenedAtVdd { get; set; }
+
     public int InterruptsOffCount { get; set; }
 }
 
@@ -265,7 +268,6 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
         lines.DataIsOutput = false;
         lines.ClockIsOutput = false;
         lines.Pa4IsOutput = false;
-        state.UartOpen = false;   // Pin.Input on its pins takes them back
         if (lines.ClockHigh)
         {
             lines.ClockHigh = false;   // the pull-down takes the clock low
@@ -414,22 +416,39 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
 
     // ---- run mode: the IC's serial port, if it runs one ----
 
-    public int TargetLowPulse(int timeoutMicroseconds)
-    {
-        var serial = RunningSerial();
-        var pulse = serial?.NextLowPulse() ?? 0;
-        state.Nanoseconds += (pulse > 0 ? pulse : timeoutMicroseconds) * 1000L;
-        return pulse;
-    }
-
     public void TargetUartOpen(int baud)
     {
         Call();
         state.UartOpen = true;
         state.UartBaud = baud;
+        state.UartOpenedAtVdd = state.Analog.TrueVolts(Supply.Vdd);
         if (RunningSerial() is { } serial)
         {
             serial.OpenedAt = baud;
+        }
+    }
+
+    public int TargetDetectBaud(int timeoutMicroseconds)
+    {
+        Assert.True(state.UartOpen, "the speed detected on a UART that is not open");
+        var serial = RunningSerial();
+        var baud = serial?.Detect() ?? 0;
+        state.Nanoseconds += (baud > 0 ? 10 * 1000000L / baud : timeoutMicroseconds) * 1000L;
+        if (baud > 0)
+        {
+            state.UartBaud = baud;
+        }
+
+        return baud;
+    }
+
+    public void TargetUartClose()
+    {
+        Call();
+        state.UartOpen = false;
+        if (RunningSerial() is { } serial)
+        {
+            serial.OpenedAt = 0;
         }
     }
 
@@ -438,7 +457,8 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
         state.Maybe(nameof(TargetUartRead));
         Assert.True(state.UartOpen, "the UART read before it is open");
         var serial = RunningSerial();
-        return serial is not null && serial.OpenedAt == serial.Baud ? serial.Read(buffer) : 0;
+        return serial is not null && serial.Detected && Math.Abs(serial.OpenedAt - serial.Baud) * 100 <= serial.Baud * 3
+            ? serial.Read(buffer) : 0;
     }
 
     public void TargetUartWrite(ReadOnlySpan<byte> bytes)

@@ -11,20 +11,31 @@ namespace PadaukProgrammer.Tests;
 /// </summary>
 public sealed class RunModeTests
 {
-    private static Session Running(int baud, string sends, out FakeSerial serial, int vddMillivolts = 5000)
+    private string _early = "";   // 'D' text that came with 'X''s answer (the IC's speed found at once)
+
+    private Session Running(int baud, string sends, out FakeSerial serial, int vddMillivolts = 5000, int looksBeforeFirstByte = 0)
     {
-        serial = new FakeSerial(baud, Encoding.ASCII.GetBytes(sends));
+        serial = new FakeSerial(baud, Encoding.ASCII.GetBytes(sends)) { LooksBeforeFirstByte = looksBeforeFirstByte };
         var session = new Session(ic: new FakePadauk { Serial = serial });
         session.Command('X', BitConverter.GetBytes((uint)vddMillivolts));
-        Assert.Equal(new byte[] { (byte)'A', 0, 0 }, session.Output());
+        var answers = session.Answers();
+        Assert.Equal(('A', 0), (answers[0].Type, answers[0].Payload.Length));
+        _early = Text(answers.Skip(1));
         return session;
     }
 
     // the 'D' frames' text since the last call
-    private static string Debug(Session session)
+    private string Debug(Session session)
+    {
+        var text = _early + Text(session.Answers());
+        _early = "";
+        return text;
+    }
+
+    private static string Text(IEnumerable<(char Type, byte[] Payload)> answers)
     {
         var text = new StringBuilder();
-        foreach (var (type, payload) in session.Answers())
+        foreach (var (type, payload) in answers)
         {
             Assert.Equal('D', type);
             text.Append(Encoding.ASCII.GetString(payload));
@@ -64,7 +75,7 @@ public sealed class RunModeTests
     [Fact]
     public void D_from_the_PC_goes_to_the_IC_once_connected_and_is_dropped_before()
     {
-        var session = Running(9600, "U", out var serial, vddMillivolts: 3300);
+        var session = Running(9600, "U", out var serial, vddMillivolts: 3300, looksBeforeFirstByte: 1);
 
         session.Command('D', (byte)'a');   // before the speed is known: nothing can take it
         session.Idle(10);
@@ -144,24 +155,22 @@ public sealed class RunModeTests
     }
 
     [Fact]
-    public void Two_low_pulses_that_disagree_start_the_measurement_again()
+    public void A_speed_within_3_percent_of_a_standard_one_is_taken_as_that_one()
     {
-        // 0x80: the start bit and 7 zero bits are one low pulse of 8 bits, alone: no pair, no speed
-        var session = Running(9600, "\x80", out _);
+        var session = Running(117000, "Uok", out _);   // 1.6 % above 115200
 
-        session.Idle(20);
+        session.Idle(10);
 
-        Assert.Equal(0, RunMode.Baud);
-        Assert.Equal("", Debug(session));
+        Assert.Equal("Connected @115200 baud\nok", Debug(session));
     }
 
-    [Theory]
-    [InlineData(117647, 115200)]
-    [InlineData(9800, 9600)]
-    [InlineData(31250, 31250)]
-    [InlineData(1000, 1000)]
-    public void Speeds_snap_to_the_standard_ones_within_6_percent(int measured, int expected)
+    [Fact]
+    public void The_UART_opens_only_once_VDD_is_up()
     {
-        Assert.Equal(expected, RunMode.Snap(measured));
+        // before, its TX would drive an unpowered IC's PA0 through the line resistor
+        var session = Running(9600, "U", out _);
+
+        Assert.True(session.Board.UartOpen);
+        Assert.InRange(session.Board.UartOpenedAtVdd, 4.9, 5.0);
     }
 }

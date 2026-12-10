@@ -27,6 +27,12 @@
 #  2000 ms  'X' 5 V -> 'A', 0, 0; the IC's 'U' pulses on PA7 (GPIO23, a 4800 Hz square wave = 9600 baud) from 2010 ms
 #           -> 'D' "Connected @9600 baud\n"; the IC sends "hello\n" (UART2) -> 'D' frames with it; 'D' "hi" from the PC
 #           -> UART2 sends "hi"; 'Q' -> 'A', 0, 0, VDD's DAC to 0
+# Then 'C' IHRC alone at a 2 MHz and an 8 MHz part clock (ChipSharp's PFS154 programs calibrate at 2 MHz, free-pdk's
+# examples at 8 MHz: PA3 at 1.14 MHz, 625 ns for each gate to end in), the part's clock climbing from 84 % to 100 % in
+# 9 steps of 100 ms (chipsim's --loop goes up to 8 MHz), so the sweep finds the clock asked for from about its 57th (2 MHz)
+# or 80th (8 MHz) value on, within 1 kHz; each of the 159 gates exactly 1 pass.
+# Last, run mode at 57600 and 115200 baud (free-pdk's examples' speed): 'X', the IC's 'U' pulses on PA7 for 1 ms (a
+# square wave at half the speed), "hello\n" from the IC, 'Q': "Connected @<baud> baud\n", the text, 'Q''s answer.
 $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot -Parent
 $chipsim = Join-Path $repo ".tools\chipsim\chipsim.exe"
@@ -190,3 +196,49 @@ if (-not ($log2 | Where-Object { $_ -match "\] GPIO26 DAC 0.000 V" -and (At $_) 
 
 Write-Host "OK: steps 4-5: 'C' IHRC -> trim $trim at $clock Hz (159 gates of 1 pass each); 'C' bandgap -> 0x$($value.ToString('X2'))"
 Write-Host "    ($($steps.Count) gates: 1 pass, then 16 each); 'X' -> 'Connected @9600 baud', 'hello' forwarded, 'hi' to UART2; 'Q' VDD off."
+
+# ---- 'C' IHRC at a 2 MHz and an 8 MHz part clock ----
+foreach ($target in 2000000, 8000000) {
+    $uart3 = Join-Path $out "uart0-ihrc-$target.bin"
+    $logFile3 = Join-Path $out "chipsim-ihrc-$target.log"
+    $loops = @()
+    $hertz = [int]($target * 0.84)
+    foreach ($at in 150, 250, 350, 450, 550, 650, 750, 850, 950) {
+        $loops += '--loop'; $loops += "GPIO18,GPIO21=$hertz@$($at)ms"; $hertz += [int]($target * 0.02)
+    }
+    $request = [Collections.Generic.List[byte]]::new()
+    foreach ($word in 1, 5000, $target, 7) { $request.AddRange([BitConverter]::GetBytes([uint32]$word)) }
+    $send = 'UART0=C\x10' + (($request | ForEach-Object { '\x' + $_.ToString('x2') }) -join '') + '@150ms'
+    & $chipsim esp32 $image --ms 2700 --uart0 $uart3 --adc 'GPIO34=0.688V' --adc 'GPIO35=0V' @loops --send $send *> $logFile3
+    if ($LASTEXITCODE -ne 0) { Get-Content $logFile3; throw "chipsim failed ($LASTEXITCODE)" }
+    $answer = [IO.File]::ReadAllBytes($uart3)
+    if ($answer.Length -ne 11 -or $answer[0] -ne 0x41 -or $answer[1] -ne 8 -or $answer[2] -ne 0) { throw "'C' IHRC at $target Hz answered $(& $hex $answer)" }
+    $trim = [BitConverter]::ToUInt32($answer, 3); $clock = [BitConverter]::ToUInt32($answer, 7)
+    if ($trim -lt 45 -or $trim -gt 95 -or [Math]::Abs([long]$clock - $target) -gt 1000) { throw "'C' IHRC at $target Hz answered $trim, $clock Hz" }
+    $passes = @(Get-Content $logFile3 | Where-Object { $_ -match "\] loop: GPIO21 high in " } |
+        ForEach-Object { [int]($_ -replace '^.*high in (\d+) pass.*$', '$1') })
+    if ($passes.Count -ne 159 -or @($passes | Where-Object { $_ -ne 1 }).Count -ne 0) {
+        throw "the IHRC sweep at $target Hz: $($passes.Count) gates, passes $(($passes | Sort-Object -Unique) -join ', ')"
+    }
+    Write-Host "OK: 'C' IHRC at $($target / 1000000) MHz -> trim $trim at $clock Hz (159 gates of 1 pass each)"
+}
+
+# ---- run mode at 57600 and 115200 baud ----
+foreach ($baud in 57600, 115200) {
+    $uart4 = Join-Path $out "uart0-run-$baud.bin"
+    $logFile4 = Join-Path $out "chipsim-run-$baud.log"
+    & $chipsim esp32 $image --ms 260 --uart0 $uart4 --adc 'GPIO34=0.688V' --adc 'GPIO35=0V' `
+        --send 'UART0=X\x04\x88\x13\x00\x00@150ms' --wave "GPIO23=$($baud / 2)@160ms" --wave 'GPIO23=0@161ms' `
+        --send 'UART2=hello\n@200ms' --send 'UART0=Q\x00@230ms' *> $logFile4
+    if ($LASTEXITCODE -ne 0) { Get-Content $logFile4; throw "chipsim failed ($LASTEXITCODE)" }
+    $actual = [IO.File]::ReadAllBytes($uart4)
+    $connected = [Text.Encoding]::ASCII.GetBytes("Connected @$baud baud`n")
+    $expected = [Collections.Generic.List[byte]]::new()
+    $expected.AddRange([byte[]](0x41, 0, 0, 0x44, $connected.Length, 0)); $expected.AddRange($connected)
+    $expected.AddRange([byte[]](0x44, 6, 0)); $expected.AddRange([Text.Encoding]::ASCII.GetBytes("hello`n"))
+    $expected.AddRange([byte[]](0x41, 0, 0))
+    if (-not [Linq.Enumerable]::SequenceEqual([byte[]]$actual, [byte[]]$expected.ToArray())) {
+        throw "run mode at $baud baud: $(& $hex $actual)"
+    }
+    Write-Host "OK: run mode at $baud baud: 'X', 'Connected @$baud baud', 'hello' forwarded, 'Q'"
+}

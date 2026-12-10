@@ -396,12 +396,13 @@ internal sealed class FakeCalibrationLoop(int kind, Func<int, double> systemCloc
 
 /// <summary>
 /// The IC program's serial port in run mode: at <paramref name="baud"/>, it sends the bytes given from the moment it
-/// runs ('U' first, for the programmer to find the speed), and keeps what it receives. Its low pulses are the bits' as
-/// the board would time them, rounded to whole microseconds.
+/// runs ('U' first, for the programmer to find the speed), and keeps what it receives. The board's speed detection
+/// times its first byte as ChipSharp's Uart.DetectBaud does: the standard speed within 3 %, else the speed itself.
 /// </summary>
 internal sealed class FakeSerial(int baud, byte[] sends)
 {
-    private int _pulse;     // the next low pulse of the first byte to give
+    private static readonly int[] Standard = [1200, 2400, 4800, 9600, 14400, 19200, 28800, 38400, 57600, 76800, 115200, 230400, 460800];
+
     private int _sent;      // bytes of `sends` delivered through the UART
 
     public int Baud { get; } = baud;
@@ -411,38 +412,43 @@ internal sealed class FakeSerial(int baud, byte[] sends)
     /// <summary>The speed the board's UART was opened at; 0: not open.</summary>
     public int OpenedAt { get; set; }
 
+    /// <summary>True once the board has timed the first byte.</summary>
+    public bool Detected { get; private set; }
+
+    /// <summary>How many of the board's looks for the first byte find nothing yet (the IC's program starting).</summary>
+    public int LooksBeforeFirstByte { get; init; }
+
+    private int _looks;
+
     public void Start()
     {
-        _pulse = 0;
         _sent = 0;
+        _looks = 0;
         OpenedAt = 0;
+        Detected = false;
     }
 
-    /// <summary>The next low pulse of the first byte (its start bit and its 0 bits, LSB first), in microseconds; 0 after them.</summary>
-    public int NextLowPulse()
+    /// <summary>The board times the next byte: the first (dropped); 0 when there is none (or it was timed already).</summary>
+    public int Detect()
     {
-        var bits = new List<int>();   // lengths of the low runs, in bits
-        var frame = (sends.Length > 0 ? sends[0] : 0xFF) << 1 | 0x200;   // start bit 0, 8 data bits, stop bit 1
-        var run = 0;
-        for (var b = 0; b < 10; b++)
-        {
-            if (((frame >> b) & 1) == 0)
-            {
-                run++;
-            }
-            else if (run > 0)
-            {
-                bits.Add(run);
-                run = 0;
-            }
-        }
-
-        if (_pulse >= bits.Count)
+        if (Detected || sends.Length == 0 || _looks++ < LooksBeforeFirstByte)
         {
             return 0;
         }
 
-        return (int)Math.Round(bits[_pulse++] * 1e6 / Baud);
+        Detected = true;
+        _sent = 1;
+        var speed = Baud;
+        foreach (var standard in Standard)
+        {
+            if (Math.Abs(Baud - standard) * 100 <= standard * 3)
+            {
+                speed = standard;
+            }
+        }
+
+        OpenedAt = speed;
+        return speed;
     }
 
     /// <summary>What the UART has received of the IC's bytes since it opened (the first byte passed before it did).</summary>
