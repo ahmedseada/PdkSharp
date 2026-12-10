@@ -12,18 +12,18 @@ and the IC buffer answer. Step 2 adds the supplies: 'O' sets VDD and VPP, regula
 them with their serial port forwarded ('X', 'Q', 'D': easypdkprog's `start`); step 6 programs the one-time
 programmable ICs (the PMS150C and its kin). The engine is tested on the PC against models of the PFS154 (its
 programming interface, its calibration loop, its serial port) and of a write-once PMS150C; the ESP32 firmware of steps
-2-6 needs ChipSharp's `Dac` and `PulseCounter` (being
-added to ChipSharp), step 1's was checked in ChipSharp's simulator; **nothing has run on a real board yet.** Never put
-a chip in the socket before step 2's meter checks have passed with an empty socket.
+1-6 is built with ChipSharp's `Dac` and `PulseCounter` (ChipSharp b1a8bfc) and checked in ChipSharp's simulator;
+**nothing has run on a real board yet.** Never put a chip in the socket before step 2's meter checks have passed
+with an empty socket.
 
 | Step | What | State |
 |---|---|---|
 | 1 | Repository, architecture, the link: 'I' version, 'L' LEDs, 'B' button, 'S'/'G' buffer, on the classic ESP32 | done (simulator) |
-| 2 | Control voltages ('O'/'U' and the closed loop): DACs, the op-amp stage, voltage sense; meter checks, no chip | engine and tests done; the ESP32 build waits for ChipSharp's `Dac` |
-| 3 | 'P' probe, 'R' read, 'Z' blank check, 'E' erase, 'W' write, 'V' verify on a PFS154 | engine and tests done; the ESP32 build waits for `Dac` |
-| 4 | 'C' calibration (needs ChipSharp's `PulseCounter`) | engine and tests done; the ESP32 build waits for `Dac` and `PulseCounter` |
-| 5 | 'X'/'Q'/'D' run mode: the target's serial port to the PC | engine and tests done; the same wait |
-| 6 | OTP chips (PMS150C) | engine and tests done; the same wait |
+| 2 | Control voltages ('O'/'U' and the closed loop): DACs, the op-amp stage, voltage sense; meter checks, no chip | done (simulator) |
+| 3 | 'P' probe, 'R' read, 'Z' blank check, 'E' erase, 'W' write, 'V' verify on a PFS154 | done (simulator) |
+| 4 | 'C' calibration (ChipSharp's `PulseCounter`) | done (simulator; 8 MHz: see "Calibration") |
+| 5 | 'X'/'Q'/'D' run mode: the target's serial port to the PC | done (simulator) |
+| 6 | OTP chips (PMS150C) | done (simulator: the probe's sequences; no OTP chip model in chipsim) |
 | 7 | The second host: the RP2040 Pico (and its Type-C clones) and the RP2350-Zero: PWM + RC, the chip's ADC or an ADS1115, USB | board layer written; builds wait for ChipSharp's `PulseCounter` and `ConsolePort` |
 Later boards: the ESP32-S3/C6/C5.
 
@@ -140,6 +140,14 @@ ChipSharp's 2 MHz PFS154 clock, 0.03 %); times 7 that is the system clock; the t
 answered with its clock. The bandgap: PA0 read after each step. A sweep whose clock never moved fails ("Calibration
 failed") instead of answering an untrimmed value. A whole IHRC sweep takes about 2.3 s (easypdkprog allows 10 s).
 
+**Known issue, 8 MHz on the ESP32.** In chipsim (ChipSharp b1a8bfc), the ESP32's `PulseCounter.Gate` of 1 period holds
+PA4 high in 2 of the part's passes, not 1, once the part runs at 8 MHz (PA3 at 1.14 MHz: 625 ns to act in after a
+falling edge); 1 period is exact up to 4 MHz, and 2 periods or more are exact at 8 MHz. The ESP32-S3 and ESP32-C6
+do the same; the RP2040 and RP2350 (PIO) are exact at 8 MHz. So an IHRC calibration at an 8 MHz system clock (free-pdk's
+examples) would step the trim by 2 per value and answer a wrong one; ChipSharp's PFS154 programs calibrate at 2 MHz,
+which is exact. Reported to ChipSharp (the fix is in its ESP32 Gate); until then, calibrate at 4 MHz or below on the
+ESP32.
+
 A note on levels: the PFS154 is guaranteed to read a high only from 0.7 x VDD (its datasheet's DC characteristics: VIH 0.7 x VDD on the IO pins but PA5): 3.5 V at the 5.0 V
 ChipSharp's PFS154 programs calibrate at, more than the ESP32's (and the Easy PDK's STM32's) 3.3 V on PA4. Its real
 threshold is well below that, so it should work; if a calibration fails with a PA3 that runs but never changes speed
@@ -196,6 +204,13 @@ Steps 2 and 3 (with ChipSharp 51dfa44, its `Dac`): 40 KB (iram 33.3 KB, dram 15.
 failure handling's try/catch needs). `tools\emulator-check.ps1` runs it in chipsim with fixed sense voltages: the
 step-1 frames, 'U', an 'O' above the limit refused with no DAC moved, and 'P' with an empty socket (VPP's DAC then
 VDD's, the 49 clocks of the key and its answer, VDD's DAC off then VPP's, "nothing found").
+Steps 4 and 5 (with ChipSharp b1a8bfc, its `PulseCounter`): 50 KB (iram 41.6 KB, dram 17.1 KB and the 128 KB heap).
+The check's second run has chipsim's `--loop` (a part in the calibration loop, on PA3 and PA4) and the IC's serial port:
+'C' IHRC at 4 MHz with the part's clock climbing from 3.6 to 4.4 MHz finds 4 MHz within 1 kHz, each of the 159 gates
+exactly 1 pass; 'C' bandgap answers the first value at which PA0 reads low; 'X' finds 9600 baud from the IC's 'U'
+pulses, forwards its "hello", sends the PC's "hi" to it; 'Q' switches VDD off.
+Step 6 (ChipSharp b1a8bfc): 52 KB (iram 43.0 KB, dram 17.1 KB and the heap). In the check, 'P' with an empty socket
+now also tries the three OTP kinds after the flash one, each with VPP up before VDD and VDD off before VPP: 261 clocks.
 
 ## The classic ESP32 board (ESP32-DevKitC and its 30/38-pin clones, ChipSharp target `esp32-devkitc`)
 
@@ -399,7 +414,8 @@ The same PFS154 in the socket.
    high, 500 ms low; within 1 % (an untrimmed chip, written with `--nocalibrate`, is several percent off).
 4. free-pdk's `helloworld_pfs154.ihx` (easy-pdk-programmer-software, Examples) calibrates to 8 MHz at 4.0 V:
    `easypdkprog -p COM6 -n PFS154 write helloworld_pfs154.ihx` shows `* IHRC SYSCLK=8000000Hz @ 4.00V ... done.` (PA3
-   at 1.14 MHz during it: the pulse counter's gate has 625 ns per pass to act in, and takes about 300 ns).
+   at 1.14 MHz during it: the pulse counter's gate has 625 ns per pass to act in). Not before ChipSharp's fix of the
+   known issue in "Calibration" above: until then the result is wrong on the ESP32.
 
 ## Step 5: run mode (after step 4)
 1. With `helloworld_pfs154.ihx` written (step 4, item 4): `easypdkprog -p COM6 -n PFS154 start`: `Running IC (5.00V)...
