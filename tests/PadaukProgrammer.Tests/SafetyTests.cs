@@ -1,5 +1,6 @@
 // Padauk programmer. Copyright (C) 2026 Ahmed Seada. GPL-3.0-or-later: see LICENSE.
 
+using System.Text;
 using PadaukProgrammer;
 
 namespace PadaukProgrammer.Tests;
@@ -16,6 +17,9 @@ public sealed class SafetyTests
         Assert.False(Supplies.On);
         Assert.Equal([0, 0], session.Board.Analog.Step);
         Assert.True(session.Board.Lines.Idle, "a target line is still an output");
+        Assert.False(session.Board.CounterOpen);
+        Assert.False(session.Board.UartOpen);
+        Assert.False(RunMode.Running);
         Assert.Equal(0, session.Board.Leds);
     }
 
@@ -53,7 +57,7 @@ public sealed class SafetyTests
 
         session.Output();
         session.Board.FailOn = "MeasureMillivolts";
-        session.Board.FailAfter = 12;   // while the write voltages are being set
+        session.Board.FailAfter = 12;   // while VPP is being raised to 8.5 V
 
         session.Command('W', EasyPdkProg.Write(count: 64));
 
@@ -71,6 +75,37 @@ public sealed class SafetyTests
         session.SetVoltages(5000, 9000);
 
         Assert.Equal(new byte[] { (byte)'E', 0, 0 }, session.Output());
+        AssertSafe(session);
+        AssertStillAnswers(session);
+    }
+
+    [Fact]
+    public void A_failure_while_calibrating_closes_the_counter_and_switches_VDD_off()
+    {
+        var loop = new FakeCalibrationLoop(Calibration.Ihrc, trim => 2000000 * (0.70 + 0.0045 * trim));
+        var session = new Session(ic: new FakePadauk { Loop = loop });
+        session.Board.FailOn = "CounterMeasure";
+        session.Board.FailAfter = 20;
+
+        session.Command('C', [.. BitConverter.GetBytes(1u), .. BitConverter.GetBytes(5000u),
+            .. BitConverter.GetBytes(2000000u), .. BitConverter.GetBytes(7u)]);
+
+        Assert.Equal(new byte[] { (byte)'E', 0, 0 }, session.Output());
+        AssertSafe(session);
+    }
+
+    [Fact]
+    public void A_failure_in_run_mode_stops_the_IC()
+    {
+        var serial = new FakeSerial(9600, Encoding.ASCII.GetBytes("Uhello"));
+        var session = new Session(ic: new FakePadauk { Serial = serial });
+        session.Command('X', BitConverter.GetBytes(5000u));
+        session.Idle(5);
+        session.Output();
+        session.Board.FailOn = "TargetUartRead";
+
+        session.Idle(5);
+
         AssertSafe(session);
         AssertStillAnswers(session);
     }

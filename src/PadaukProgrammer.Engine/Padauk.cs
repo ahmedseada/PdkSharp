@@ -592,12 +592,13 @@ public static class Padauk
             for (var g = 0; g < clockGroups; g++)
             {
                 board.ClockWrite(true);
+                var pulse = PulseWait(ref board, WritePulseOtp);
                 for (var c = 0; c < clocksPerGroup; c++)
                 {
                     board.Pa4Write(true);
-                    board.DelayMicroseconds(WritePulseOtp);
+                    board.DelayMicroseconds(pulse);
                     board.Pa4Write(false);
-                    board.DelayMicroseconds(WritePulseOtp);
+                    board.DelayMicroseconds(pulse);
                 }
 
                 board.ClockWrite(false);
@@ -675,11 +676,17 @@ public static class Padauk
     private static void TimedClock<TBoard>(ref TBoard board, int microseconds)
         where TBoard : struct, IBoard
     {
+        var wait = PulseWait(ref board, microseconds);
         board.ClockWrite(true);
-        board.DelayMicroseconds(microseconds);
+        board.DelayMicroseconds(wait);
         board.ClockWrite(false);
-        board.DelayMicroseconds(microseconds);
+        board.DelayMicroseconds(wait);
     }
+
+    // a timed pulse's wait: its length less what the line write that ends it costs on the board (at least 1 us)
+    private static int PulseWait<TBoard>(ref TBoard board, int microseconds)
+        where TBoard : struct, IBoard =>
+        Math.Max(microseconds - Math.Max(board.LineWriteMicroseconds, 0), 1);
 
     // the low `count` bits of `value`, MSB first, each set while the clock is low and taken on its rising edge
     private static void SendBits<TBoard>(ref TBoard board, uint value, int count)

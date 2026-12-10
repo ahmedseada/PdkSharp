@@ -378,6 +378,22 @@ public sealed class PadaukTests(ITestOutputHelper output)
         Assert.InRange((session.Board.Nanoseconds - before) / 1e6, 110, 1000);
     }
 
+    [Fact]
+    public void Write_pulses_keep_their_15_us_on_a_board_whose_line_writes_take_3_us()
+    {
+        // a board whose line writes take 3 us, and says so (the ESP32 in chipsim: about 4, Esp32Board.LineWriteMicroseconds)
+        var session = WithPfs154(out var ic);
+        session.Board.LineCallNanoseconds = 3000;
+        session.Board.LineWriteMicroseconds = 3;
+        Load(session, Image(8, seed: 3));
+
+        session.Command('W', EasyPdkProg.Write(count: 8));
+
+        Assert.Equal(EasyPdkProg.Pfs154Id, Result(session.Answer()));
+        Assert.NotEmpty(ic.WritePulses);
+        Assert.All(ic.WritePulses, pulse => Assert.InRange(pulse, 15, 16));
+    }
+
     [Theory]
     [InlineData(0)]      // the bit sequences' own delays only
     [InlineData(2200)]   // and 2.2 us a line call: the ESP32 at 40 MHz in chipsim (tools\bench.ps1: 7.4 us a clock)

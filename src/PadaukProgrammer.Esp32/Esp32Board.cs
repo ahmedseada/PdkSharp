@@ -102,6 +102,14 @@ internal struct Esp32Board : IBoard
     // the DAC, the LM358 (0.3 V/us) with 100 nF on its output, and the divider into the ADC's sampling: 2 ms is ample
     public readonly int SettleMicroseconds => 2000;
 
+    // ADC1 at 12 dB, 16 readings averaged, times the divider's 6: about 10 mV apart for a settled supply
+    public readonly int SenseToleranceMillivolts => 10;
+
+    // ChipSharp's Pin.Write at 40 MHz and the delay's own start: 3-4 us in chipsim. With 3, tools\bench.ps1 measures
+    // the write pulses at 16-17 and 31-32 us (fpdk.c's loop delays on the Easy PDK's 48 MHz STM32: about 15.6 and 31);
+    // 18-19 and 33-35 us without
+    public readonly int LineWriteMicroseconds => 3;
+
     public readonly void DelayMicroseconds(int microseconds) => Timing.DelayMicroseconds(microseconds);
 
     // ---- the target's lines ----

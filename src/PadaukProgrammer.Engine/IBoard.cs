@@ -57,8 +57,24 @@ public interface IBoard
     /// <summary>What 'U' reports as the reference: the board's measurement reference, in millivolts (3300 on the ESP32).</summary>
     int ReferenceMillivolts { get; }
 
-    /// <summary>How long a stage takes to settle after its control output changes, in microseconds.</summary>
+    /// <summary>
+    /// How long a stage takes to settle after its control output changes, in microseconds (a DAC: under a millisecond; PWM
+    /// through an RC filter: milliseconds). The regulation also confirms it by measuring (see <see cref="Supplies"/>).
+    /// </summary>
     int SettleMicroseconds { get; }
+
+    /// <summary>
+    /// How far apart two measurements of a settled supply can be (the measurement's step and noise), in millivolts: the
+    /// regulation's closeness when the control's steps are finer than that (a 12-bit PWM's).
+    /// </summary>
+    int SenseToleranceMillivolts { get; }
+
+    /// <summary>
+    /// What one write of a target line (<see cref="ClockWrite"/>, <see cref="Pa4Write"/>) costs on this board, in
+    /// microseconds: the timed write pulses wait that much less, so that they last what fpdk.c's do (15 us a flash
+    /// write pulse, 30 us an OTP one). 0 when it is well under a microsecond.
+    /// </summary>
+    int LineWriteMicroseconds { get; }
 
     /// <summary>Waits <paramref name="microseconds"/>.</summary>
     void DelayMicroseconds(int microseconds);
