@@ -1,0 +1,14 @@
+<Project>
+  <!-- Settings shared by every project of the Padauk programmer -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+    <!-- The ChipSharp checkout the board projects reference (ChipSharp.Hardware) from source, and whose chipsharp tool
+         (tools\setup-chipsharp.ps1) builds them: the folder next to this repository unless set -->
+    <ChipSharpRoot Condition="'$(ChipSharpRoot)' == ''">$(MSBuildThisFileDirectory)..\ChipSharp\</ChipSharpRoot>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PadaukProgrammer.Engine/PadaukProgrammer.Engine.csproj" />
+    <Project Path="src/PadaukProgrammer.Esp32/PadaukProgrammer.Esp32.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PadaukProgrammer.Tests/PadaukProgrammer.Tests.csproj" />
+  </Folder>
+</Solution>
