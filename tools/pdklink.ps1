@@ -1,4 +1,4 @@
-# Padauk programmer. Copyright (C) 2026 Ahmed Seada. GPL-3.0-or-later: see LICENSE.
+# PdkSharp. Copyright (C) 2026 Ahmed Seada. GPL-3.0-or-later: see LICENSE.
 #
 # The PC's side of the Easy PDK protocol, for the tools in this folder (dot-source it: . "$PSScriptRoot\pdklink.ps1").
 # A frame out is [command][length][payload]; an answer in is [type][length low][length high][payload]; numbers are

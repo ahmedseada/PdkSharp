@@ -9,9 +9,9 @@ $chipsim = Join-Path $repo ".tools\chipsim\chipsim.exe"
 dotnet build (Join-Path $repo "tools\bench") -c Release -nologo | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "dotnet build failed" }
 $out = Join-Path $repo "artifacts\bench"
-& $chipsharp build (Join-Path $repo "tools\bench\bin\Release\net10.0\PadaukProgrammer.Bench.dll") -t esp32-devkitc -o $out | Select-Object -Last 1
+& $chipsharp build (Join-Path $repo "tools\bench\bin\Release\net10.0\PdkSharp.Bench.dll") -t esp32-devkitc -o $out | Select-Object -Last 1
 if ($LASTEXITCODE -ne 0) { throw "chipsharp build failed" }
-$edges = & $chipsim esp32 (Join-Path $out "PadaukProgrammer.Bench.rom.bin") --ms 400 |
+$edges = & $chipsim esp32 (Join-Path $out "PdkSharp.Bench.rom.bin") --ms 400 |
     Select-String -Pattern '^\[\s*([0-9.]+) ms\] GPIO(4|16|17|2|18|21) (high|low)$' |
     ForEach-Object { [pscustomobject]@{ Ms = [double]$_.Matches[0].Groups[1].Value; Pin = $_.Matches[0].Groups[2].Value; Level = $_.Matches[0].Groups[3].Value } }
 function Span($pin) {

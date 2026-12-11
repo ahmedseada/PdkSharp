@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Times the engine's Padauk bit sequences on the classic ESP32 (esp32-devkitc) in ChipSharp's simulator: no DAC,
+       no target, only the lines and the marker pins chipsim reports with their times. tools\bench.ps1 builds and runs
+       it. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>PdkSharp.Bench</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\PdkSharp.Engine\PdkSharp.Engine.csproj" />
+    <ProjectReference Include="$(ChipSharpRoot)src\ChipSharp.Hardware\ChipSharp.Hardware.csproj" />
+  </ItemGroup>
+</Project>

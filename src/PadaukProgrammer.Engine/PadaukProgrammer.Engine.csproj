@@ -1,8 +1,0 @@
-<Project Sdk="Microsoft.NET.Sdk">
-  <!-- The programmer's engine: the Easy PDK protocol and (later) the Padauk sequences, the same on every board. Plain
-       C#: no reference to ChipSharp, so the tests run it on the PC with a fake link and a fake board, and ChipSharp
-       compiles it into each board's firmware with the board's project. -->
-  <PropertyGroup>
-    <RootNamespace>PadaukProgrammer</RootNamespace>
-  </PropertyGroup>
-</Project>

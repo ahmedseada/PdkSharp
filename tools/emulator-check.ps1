@@ -36,7 +36,7 @@
 $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot -Parent
 $chipsim = Join-Path $repo ".tools\chipsim\chipsim.exe"
-$image = Join-Path $repo "artifacts\esp32-devkitc\PadaukProgrammer.Esp32.rom.bin"
+$image = Join-Path $repo "artifacts\esp32-devkitc\PdkSharp.Esp32.rom.bin"
 $out = Join-Path $repo "artifacts\emulator"
 New-Item -ItemType Directory -Force $out | Out-Null
 $uart = Join-Path $out "uart0.bin"

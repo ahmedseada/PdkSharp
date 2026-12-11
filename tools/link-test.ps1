@@ -1,4 +1,4 @@
-# Padauk programmer. Copyright (C) 2026 Ahmed Seada. GPL-3.0-or-later: see LICENSE.
+# PdkSharp. Copyright (C) 2026 Ahmed Seada. GPL-3.0-or-later: see LICENSE.
 #
 # Talks to the programmer on a serial port the way easypdkprog does, for the commands easypdkprog itself never sends:
 # 'I' (the version), 'L' (the LEDs, one after the other) and 'B' (the button, for 10 seconds).

@@ -1,4 +1,4 @@
-// Padauk programmer. Copyright (C) 2026 Ahmed Seada. GPL-3.0-or-later: see LICENSE.
+// PdkSharp. Copyright (C) 2026 Ahmed Seada. GPL-3.0-or-later: see LICENSE.
 //
 // The bit sequences' cost on the classic ESP32 (40 MHz under ChipSharp), timed in ChipSharp's simulator: each part
 // between two marker edges, which chipsim prints with their times (tools\bench.ps1). The board is the ESP32 board's
@@ -11,7 +11,7 @@
 
 using System;
 using ChipSharp.Hardware;
-using PadaukProgrammer;
+using PdkSharp;
 
 const int Words = 256;
 const int Blocks = 64;
