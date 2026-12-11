@@ -1,4 +1,4 @@
-# PdkSharp: a Padauk programmer whose firmware is C#, built with ChipSharp
+﻿# PdkSharp: a Padauk programmer whose firmware is C#, built with ChipSharp
 
 https://github.com/ahmedseada/PdkSharp
 
@@ -325,7 +325,7 @@ it (14.5-15.5 V), and connect its ground to the ESP32's GND. The target-line res
    search opens every lower-numbered COM port with DTR on: unplug other boards, an Uno would reset.)
 5. 'L' and 'B': `powershell -ExecutionPolicy Bypass -File tools\link-test.ps1 -Port COM6`: the version, then LED 1, 2,
    3, all, none (0.7 s each), then 10 s of button presses shown as pressed/released.
-6. ChipSharp's port detection: `.tools\chipsharp\chipsharp.exe flash ..\ChipSharp\examples\pfs154-blink\bin\Release\net10.0\Pfs154Blink.dll -t pfs154-bare`
+6. ChipSharp's port detection: `.tools\chipsharp\chipsharp.exe flash ..\ChipSharp\examples\padauk-blink\bin\Release\net10.0\PadaukBlink.dll -t pfs154-bare`
    (build that example first with `dotnet build -c Release` in its folder) without `--port`: the flash should say it
    found the programmer on COM6 by its version answer, then fail at easypdkprog's erase with `FPDK_ERROR: command ack
    failed / wrong icid` (an empty socket: nothing is written).
@@ -385,9 +385,9 @@ socket's pin 5, plug both back in. `COM6` is your board's port; easypdkprog from
    PFS154 ... ICID:0xAA1`. "Nothing found." means no answer: check the chip's orientation and the clock and data wiring.
 2. `easypdkprog -p COM6 -n PFS154 read blank.hex`: `Reading IC (2048 words)...done.` A new chip reads 0x3FFF in every
    word but 0x7E0-0x7EF (its factory values).
-3. Build ChipSharp's blink for the PFS154 (`dotnet build -c Release` in `..\ChipSharp\examples\pfs154-blink`, then
-   `.tools\chipsharp\chipsharp.exe build ..\ChipSharp\examples\pfs154-blink\bin\Release\net10.0\Pfs154Blink.dll -t pfs154-bare -o artifacts\pfs154-blink`)
-   and write it: `easypdkprog -p COM6 -n PFS154 --nocalibrate write artifacts\pfs154-blink\Pfs154Blink.hex`:
+3. Build ChipSharp's blink for the PFS154 (`dotnet build -c Release` in `..\ChipSharp\examples\padauk-blink`, then
+   `.tools\chipsharp\chipsharp.exe build ..\ChipSharp\examples\padauk-blink\bin\Release\net10.0\PadaukBlink.dll -t pfs154-bare -o artifacts\padauk-blink`)
+   and write it: `easypdkprog -p COM6 -n PFS154 --nocalibrate write artifacts\padauk-blink\PadaukBlink.hex`:
    `Erasing IC... done.`, `Writing IC (N words)... done.` (easypdkprog verifies after writing; `-v` shows it).
    `--nocalibrate` keeps the calibration out of this step (step 4 checks it): the oscillator runs untrimmed (a few
    percent off), which a blink does not mind.
@@ -397,7 +397,7 @@ socket's pin 5, plug both back in. `COM6` is your board's port; easypdkprog from
 6. Erase: `easypdkprog -p COM6 -n PFS154 erase`: `Erasing IC... done.`; then item 2's read shows it blank again.
 7. Another chip's name: `easypdkprog -p COM6 -n PFS173 read x.hex` with the PFS154 in: `FPDK_ERROR: command ack failed
    / wrong icid`.
-8. Run it: take the chip out (power off first) and wire it as the pfs154-blink README says (5 V, an LED on PA4); it
+8. Run it: take the chip out (power off first) and wire it as the padauk-blink README says (5 V, an LED on PA4); it
    blinks.
 
 When something fails, capture it with the logic analyzer (PulseView, 8 MHz or more, 1 s, trigger on ICPCK rising):
@@ -411,10 +411,10 @@ When something fails, capture it with the logic analyzer (PulseView, 8 MHz or mo
 
 ## Step 4: calibration (after step 3's checklist passed)
 The same PFS154 in the socket.
-1. `.tools\chipsharp\chipsharp.exe flash ..\ChipSharp\examples\pfs154-blink\bin\Release\net10.0\Pfs154Blink.dll -t pfs154-bare`
+1. `.tools\chipsharp\chipsharp.exe flash ..\ChipSharp\examples\padauk-blink\bin\Release\net10.0\PadaukBlink.dll -t pfs154-bare`
    now completes: it erases, writes, verifies, then shows `IHRC calibrated: about 2000000 Hz for 2000000 Hz at 5.00 V
    (IHRCR 0x..)` and writes the result in. (easypdkprog alone: `easypdkprog -p COM6 -n PFS154 write
-   artifacts\pfs154-blink\Pfs154Blink.hex`, without `--nocalibrate`: `* IHRC SYSCLK=2000000Hz @ 5.00V ... calibration
+   artifacts\padauk-blink\PadaukBlink.hex`, without `--nocalibrate`: `* IHRC SYSCLK=2000000Hz @ 5.00V ... calibration
    result: 1999...Hz (0x..)  done.`) The calibration takes 2-3 s.
 2. The clock, while it calibrates: run item 1 again with the logic analyzer on PA3 (socket pin 9, CH0) and PA4 (pin 10,
    CH1), 8 MHz, 5 s. PA3 is a square wave at the system clock / 7 (about 286 kHz for 2 MHz) whose frequency steps up
