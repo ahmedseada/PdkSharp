@@ -149,8 +149,8 @@ ChipSharp's 2 MHz PFS154 clock, 0.03 %); times 7 that is the system clock; the t
 answered with its clock. The bandgap: PA0 read after each step. A sweep whose clock never moved fails ("Calibration
 failed") instead of answering an untrimmed value. A whole IHRC sweep takes about 2.3 s (easypdkprog allows 10 s).
 
-**8 MHz: the first thing to watch on the real ESP32.** At an 8 MHz system clock (free-pdk's examples calibrate there;
-ChipSharp's PFS154 programs at 2 MHz) PA3 runs at 1.14 MHz, and each step's gate must drop PA4 within 625 ns of a falling
+**8 MHz: the first thing to watch on the real ESP32.** At an 8 MHz system clock (ChipSharp's `pfs154-bare-8mhz` builds
+calibrate there, `padauk-hello` among them; `pfs154-bare` at 2 MHz) PA3 runs at 1.14 MHz, and each step's gate must drop PA4 within 625 ns of a falling
 edge of PA3, or the IC sees it high in 2 passes and the trim moves 2 steps: a wrong answer. ChipSharp's ESP32 `Gate`
 did that in chipsim until ChipSharp ebb9d67; since then a 1-period gate is exact at 8 MHz in chipsim, with 125 ns to
 spare. chipsim does not model the GPIO matrix's input synchronisation (about 50 ns on the chip), so the real board is
@@ -160,7 +160,7 @@ A note on levels: the PFS154 is guaranteed to read a high only from 0.7 x VDD (i
 ChipSharp's PFS154 programs calibrate at, more than the ESP32's (and the Easy PDK's STM32's) 3.3 V on PA4. Its real
 threshold is well below that, so it should work; if a calibration fails with a PA3 that runs but never changes speed
 (the capture below shows it), the IC is not seeing PA4: calibrating at 4.0 V (free-pdk's own examples do:
-`EASY_PDK_CALIBRATE_IHRC(8000000, 4000)`) is the fix, a change on ChipSharp's side (Pfs154Runtime's calibration voltage).
+`EASY_PDK_CALIBRATE_IHRC(8000000, 4000)`) is the fix, a change on ChipSharp's side (PadaukRuntime's `CalibrationMillivolts`).
 
 ### Run mode (step 5)
 'X' powers the IC at the VDD easypdkprog's `start` asks for (`-r`, 5.0 V by default), then opens the board's UART2
@@ -224,7 +224,7 @@ heap). In the check, 'P' with an empty socket now also tries the three OTP kinds
 VPP up before VDD and VDD off before VPP: 261 clocks. `tools\bench.ps1` times the bit sequences and checks the write
 pulses on the same build: 512 flash write pulses of 16-17 us, 256 OTP ones of 31-32 us on PA4, each while the clock is
 held high. The check also calibrates at 2 and 8 MHz (159 gates of exactly 1 pass each) and runs run mode at 57600 and
-115200 baud (free-pdk's examples' speed).
+115200 baud (ChipSharp's Padauk console at 2 and 8 MHz).
 
 ## The classic ESP32 board (ESP32-DevKitC and its 30/38-pin clones, ChipSharp target `esp32-devkitc`)
 
@@ -422,21 +422,28 @@ The same PFS154 in the socket.
    changes speed while PA4 pulses: the IC does not see PA4 high (see "A note on levels" above): send the capture.
 3. The clock, running: take the chip to its blink circuit (5 V, LED on PA4): the logic analyzer on PA4 shows 500 ms
    high, 500 ms low; within 1 % (an untrimmed chip, written with `--nocalibrate`, is several percent off).
-4. free-pdk's `helloworld_pfs154.ihx` (easy-pdk-programmer-software, Examples) calibrates to 8 MHz at 4.0 V:
-   `easypdkprog -p COM6 -n PFS154 write helloworld_pfs154.ihx` shows `* IHRC SYSCLK=8000000Hz @ 4.00V ... done.` (PA3
-   at 1.14 MHz during it: the pulse counter's gate has 625 ns per pass to act in). **The first thing to watch on the
+4. ChipSharp's hello-world at 8 MHz: build it (`dotnet build -c Release` in `..\ChipSharp\examples\padauk-hello`, then
+   `.tools\chipsharp\chipsharp.exe build ..\ChipSharp\examples\padauk-hello\bin\Release\net10.0\PadaukHello.dll -t pfs154-bare-8mhz -o artifacts\padauk-hello`:
+   `program 421 words of 2016 words`) and write it: `easypdkprog -p COM6 -n PFS154 write
+   artifacts\padauk-hello\PadaukHello.hex` shows `* IHRC SYSCLK=8000000Hz @ 5.00V ... calibration result: ...Hz (0x..)
+   done.` (or `.tools\chipsharp\chipsharp.exe flash ..\ChipSharp\examples\padauk-hello\bin\Release\net10.0\PadaukHello.dll
+   -t pfs154-bare-8mhz`, which ends `IHRC calibrated: about 8000000 Hz for 8000000 Hz at 5.00 V`). PA3 runs at 1.14 MHz
+   during it: the pulse counter's gate has 625 ns per pass to act in. **The first thing to watch on the
    real ESP32** ("8 MHz" in "Calibration" above): capture it with the logic analyzer on PA3 (CH0) and PA4 (CH1), 24 MHz
    or more: each PA4 pulse must hold across exactly one rising edge of PA3 (high after a falling edge, low again before
    the next one ends); the program's clock afterwards within 1 % (a hello-world's text arrives in step 5). A PA4 pulse
    spanning two rising edges: send the capture before any OTP chip.
 
 ## Step 5: run mode (after step 4)
-1. With `helloworld_pfs154.ihx` written (step 4, item 4): `easypdkprog -p COM6 -n PFS154 start`: `Running IC (5.00V)...
-   IC started, press [Esc] to stop.`, then `Connected @115200 baud` and `Hello World!` lines. Esc: `IC stopped`, VDD
-   off (meter on socket pin 5: below 0.05 V).
-2. `easypdkprog -p COM6 -n PFS154 -r 3.3 start`: the same at 3.3 V.
-3. If nothing comes: the logic analyzer on PA7 (socket pin 6): the program's 'U' first (5 low pulses of one bit, 8.7
-   us at 115200), then its text. No 'U' means no connection: the firmware waits for it, as the Easy PDK does.
+1. With `padauk-hello` written (step 4, item 4): `easypdkprog -p COM6 -n PFS154 start`: `Running IC (5.00V)...
+   IC started, press [Esc] to stop.`, then `Connected @115200 baud` and a `Hello World!` line every half second. Esc:
+   `IC stopped`, VDD off (meter on socket pin 5: below 0.05 V). (chipsim shows the same without a chip:
+   `.tools\chipsim\chipsim.exe pfs154 artifacts\padauk-hello\PadaukHello.hex --console PA7 --ms 1600`.)
+2. `easypdkprog -p COM6 -n PFS154 -r 3.5 start`: the same at 3.5 V, the lowest VDD at which the PFS154 runs at 8 MHz
+   (PFS154 datasheet V1.07, 4.1: IHRC/2 from 3.5 V; this list's earlier 3.3 V is below it).
+3. If nothing comes: the logic analyzer on PA7 (socket pin 6): the program's 'U' about 0.5 s after VDD is up (5 low
+   pulses of one bit, 8.6 us at 115200), the line idle for 16 bits, then its text. No 'U' means no connection: the
+   firmware waits for it, as the Easy PDK does.
 
 ## Step 6: OTP chips (only after steps 3 and 4 passed on flash chips)
 Step 4's item 4 included: helloworld_pms150c below calibrates at 8 MHz too, and a wrong calibration wastes the chip.
