@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PdkSharp.Engine/PdkSharp.Engine.csproj" />
+    <Project Path="src/PdkSharp.Esp32/PdkSharp.Esp32.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/bench/PdkSharp.Bench.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PdkSharp.Tests/PdkSharp.Tests.csproj" />
+  </Folder>
+</Solution>

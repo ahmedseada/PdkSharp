@@ -1,5 +1,5 @@
 <Project>
-  <!-- Settings shared by every project of the Padauk programmer -->
+  <!-- Settings shared by every project of PdkSharp -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>

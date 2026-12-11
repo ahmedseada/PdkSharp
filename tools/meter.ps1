@@ -1,4 +1,4 @@
-# Padauk programmer. Copyright (C) 2026 Ahmed Seada. GPL-3.0-or-later: see LICENSE.
+# PdkSharp. Copyright (C) 2026 Ahmed Seada. GPL-3.0-or-later: see LICENSE.
 #
 # Sets VDD and VPP with 'O' and shows what the programmer measures with 'U', for checking the analog stage with a
 # multimeter (easypdkprog has no command for either). NO CHIP IN THE SOCKET while doing this.

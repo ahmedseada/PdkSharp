@@ -1,0 +1,190 @@
+// PdkSharp. Copyright (C) 2026 Ahmed Seada. GPL-3.0-or-later: see LICENSE.
+
+using System;
+using ChipSharp.Hardware;
+using PdkSharp;
+
+namespace PdkSharp.Esp32;
+
+/// <summary>
+/// The classic ESP32 board for the engine: its LEDs and button (step 1), and its two supplies (step 2): each an 8-bit
+/// DAC into an LM358 stage (VDD x 2 from GPIO26, VPP x 3.94 from GPIO25), measured through a 100k / 20k divider on an
+/// ADC1 input (GPIO34, GPIO35); and the target's clock and data lines (step 3: GPIO18 to PA3, GPIO19 to PA6, each
+/// through 1 kohm with Schottky clamps). README.md has the circuit.
+/// </summary>
+internal struct Esp32Board : IBoard
+{
+    // the DACs' reference: the ESP32's 3.3 V (a step is 3.3 V / 255)
+    private const int DacMillivolts = 3300;
+
+    // the stages' gains, times 1000: 1 + 20k / 20k, and 1 + 20k / 6.8k
+    private const int VddGainThousandths = 2000;
+    private const int VppGainThousandths = 3941;
+
+    // the dividers in front of the ADC: (100k + 20k) / 20k
+    private const double DividerRatio = 6.0;
+
+    // ESP-IDF's line for ADC1 at 12 dB on the ESP32 (adc_cali_line_fitting): the volts ChipSharp's Adc.Volts gives
+    // (raw x 3.0 x Vref / 4096) plus this offset; a reading of 0 means anything below it
+    private const double AdcOffsetVolts = 0.142;
+
+    // readings averaged for one measurement
+    private const int Samples = 16;
+
+    /// <summary>9.1: the classic ESP32 (see Protocol.HardwareMajor).</summary>
+    public readonly int HardwareMinor => 1;
+
+    /// <summary>
+    /// Sets the pins up: the DACs at 0 V first (the 220k pull-downs held the op-amp inputs at 0 V until now), the
+    /// sense pins as analog inputs, the LEDs as outputs (off), the button as an input with its pull-up, and every pin
+    /// of the target as an input, so that nothing drives the socket (the clock and data lines pulled down, as the
+    /// Easy PDK keeps them). Then all LEDs light for 100 ms: a sign the firmware (re)started, which also shows whether
+    /// opening the serial port resets the board.
+    /// </summary>
+    public static void Start()
+    {
+        Dac.Output(Pins.VppControl);
+        Dac.Output(Pins.VddControl);
+        Adc.Input(Pins.VddSense);
+        Adc.Input(Pins.VppSense);
+
+        Pin.Output(Pins.Led1);
+        Pin.Output(Pins.Led2);
+        Pin.Output(Pins.Led3);
+        Pin.Input(Pins.Button, Pull.Up);
+
+        var board = default(Esp32Board);
+        board.TargetLinesIdle();
+        board.SetLeds(0b111);
+        Timing.DelayMilliseconds(100);
+        board.SetLeds(0);
+    }
+
+    public readonly void SetLeds(int mask)
+    {
+        Pin.Write(Pins.Led1, (mask & 1) != 0);
+        Pin.Write(Pins.Led2, (mask & 2) != 0);
+        Pin.Write(Pins.Led3, (mask & 4) != 0);
+    }
+
+    public readonly bool ButtonPressed() => !Pin.Read(Pins.Button);
+
+    public readonly int Milliseconds => Environment.TickCount;
+
+    // ---- the supplies ----
+
+    public readonly int ControlSteps => 256;
+
+    public readonly int FullScaleMillivolts(Supply supply) =>
+        DacMillivolts * (supply == Supply.Vdd ? VddGainThousandths : VppGainThousandths) / 1000;
+
+    // the PFS154/PFS173/PMS150C table needs at most 5.8 V and 10.5 V; an LM358 on 15 V gives about 13 V at most
+    public readonly int LimitMillivolts(Supply supply) => supply == Supply.Vdd ? 6000 : 11000;
+
+    public readonly void SetControl(Supply supply, int step) =>
+        Dac.Write(supply == Supply.Vdd ? Pins.VddControl : Pins.VppControl, step);
+
+    public readonly int MeasureMillivolts(Supply supply)
+    {
+        var pin = supply == Supply.Vdd ? Pins.VddSense : Pins.VppSense;
+        var sum = 0.0;
+        for (var i = 0; i < Samples; i++)
+        {
+            sum += Adc.Volts(pin);
+        }
+
+        var volts = sum / Samples;
+        return volts <= 0.001 ? 0 : (int)((volts + AdcOffsetVolts) * DividerRatio * 1000 + 0.5);
+    }
+
+    public readonly int ReferenceMillivolts => DacMillivolts;
+
+    // the DAC, the LM358 (0.3 V/us) with 100 nF on its output, and the divider into the ADC's sampling: 2 ms is ample
+    public readonly int SettleMicroseconds => 2000;
+
+    // ADC1 at 12 dB, 16 readings averaged, times the divider's 6: about 10 mV apart for a settled supply
+    public readonly int SenseToleranceMillivolts => 10;
+
+    // ChipSharp's Pin.Write at 40 MHz and the delay's own start: 3-4 us in chipsim. With 3, tools\bench.ps1 measures
+    // the write pulses at 16-17 and 31-32 us (fpdk.c's loop delays on the Easy PDK's 48 MHz STM32: about 15.6 and 31);
+    // 18-19 and 33-35 us without
+    public readonly int LineWriteMicroseconds => 3;
+
+    public readonly void DelayMicroseconds(int microseconds) => Timing.DelayMicroseconds(microseconds);
+
+    // ---- the target's lines ----
+
+    public readonly void TargetLinesIdle()
+    {
+        Pin.Input(Pins.TargetClock, Pull.Down);
+        Pin.Input(Pins.TargetData, Pull.Down);
+        Pin.Input(Pins.TargetPa4);
+        Pin.Input(Pins.TargetPa0);
+        Pin.Input(Pins.TargetPa7);
+    }
+
+    // the level first, then the direction: the line never shows a high on the way
+    public readonly void ClockOutput()
+    {
+        Pin.Write(Pins.TargetClock, false);
+        Pin.Output(Pins.TargetClock);
+    }
+
+    public readonly void ClockWrite(bool high) => Pin.Write(Pins.TargetClock, high);
+
+    public readonly void DataOutput()
+    {
+        Pin.Write(Pins.TargetData, false);
+        Pin.Output(Pins.TargetData);
+    }
+
+    public readonly void DataInput() => Pin.Input(Pins.TargetData, Pull.Down);
+
+    public readonly void DataWrite(bool high) => Pin.Write(Pins.TargetData, high);
+
+    public readonly bool DataRead() => Pin.Read(Pins.TargetData);
+
+    public readonly void Pa4Output()
+    {
+        Pin.Write(Pins.TargetPa4, false);
+        Pin.Output(Pins.TargetPa4);
+    }
+
+    public readonly void Pa4Write(bool high) => Pin.Write(Pins.TargetPa4, high);
+
+    public readonly int InterruptsOff() => Interrupts.Off();
+
+    public readonly void InterruptsRestore(int state) => Interrupts.Restore(state);
+
+    // ---- calibration: ChipSharp's PulseCounter on PA3 (GPIO18, the ESP32's PCNT), PA4 (GPIO21) gated with it ----
+
+    public readonly void CounterOpen()
+    {
+        Pin.Input(Pins.TargetClock, Pull.Down);
+        PulseCounter.Open(Pins.TargetClock);
+    }
+
+    public readonly int CounterMeasure(int microseconds) => PulseCounter.Measure(Pins.TargetClock, microseconds);
+
+    public readonly bool CounterGate(int periods, int timeoutMicroseconds) =>
+        PulseCounter.Gate(Pins.TargetClock, Pins.TargetPa4, periods, timeoutMicroseconds);
+
+    public readonly void CounterClose() => PulseCounter.Close(Pins.TargetClock);
+
+    public readonly bool Pa0Read() => Pin.Read(Pins.TargetPa0);
+
+    // ---- run mode: UART2 on GPIO22 (TX, to the IC's PA0) and GPIO23 (RX, from its PA7); the IC's speed from
+    // Uart.DetectBaud (the ESP32 UART's autobaud hardware times the character), Uart.Close at the end ----
+
+    private const int TargetUartPort = 2;
+
+    public readonly void TargetUartOpen(int baud) => Uart.Open(TargetUartPort, Pins.TargetPa0, Pins.TargetPa7, baud);
+
+    public readonly int TargetDetectBaud(int timeoutMicroseconds) => Uart.DetectBaud(TargetUartPort, timeoutMicroseconds);
+
+    public readonly void TargetUartClose() => Uart.Close(TargetUartPort);
+
+    public readonly int TargetUartRead(Span<byte> buffer) => Uart.Read(TargetUartPort, buffer);
+
+    public readonly void TargetUartWrite(ReadOnlySpan<byte> bytes) => Uart.Write(TargetUartPort, bytes);
+}

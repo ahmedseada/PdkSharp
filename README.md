@@ -1,9 +1,11 @@
-# Padauk programmer (built with ChipSharp)
+# PdkSharp: a Padauk programmer whose firmware is C#, built with ChipSharp
 
-A programmer for Padauk microcontrollers (the PFS154 first) whose firmware is written in C# and compiled with
-[ChipSharp](../ChipSharp) for ordinary microcontroller boards. It speaks the protocol of free-pdk's **Easy PDK
-programmer**, so free-pdk's own host tool, `easypdkprog`, and `chipsharp flash -t pfs154-bare` drive it as they drive
-an Easy PDK.
+https://github.com/ahmedseada/PdkSharp
+
+PdkSharp programs Padauk microcontrollers (the PFS154 first, then the one-time programmable PMS150C) from an ordinary
+microcontroller board. Its firmware is written in C# and compiled with [ChipSharp](https://github.com/ahmedseada/ChipSharp)
+(the checkout next to this one: `..\ChipSharp`). It speaks the protocol of free-pdk's **Easy PDK programmer**, so
+free-pdk's own host tool, `easypdkprog`, and `chipsharp flash -t pfs154-bare` drive it as they drive an Easy PDK.
 
 **Status: all 6 steps written.** The link works: easypdkprog finds the programmer and reads its version; the LEDs, the button
 and the IC buffer answer. Step 2 adds the supplies: 'O' sets VDD and VPP, regulated against their measurement, and
@@ -33,12 +35,12 @@ This firmware follows free-pdk's work closely, and is therefore GPL-3.0 like it:
 - **free-pdk/easy-pdk-programmer-software** (https://github.com/free-pdk/easy-pdk-programmer-software): the Easy PDK
   firmware (Firmware/source/Src: fpdkusb.c, fpdk.c, fpdkproto.h) and the host tool easypdkprog, Copyright (C)
   2019-2020 freepdk (https://free-pdk.github.io), GPL-3.0. The protocol's framing, commands, error codes and IC buffer
-  (src/PadaukProgrammer.Engine) follow it; the Padauk sequences of later steps will follow fpdk.c.
+  (src/PdkSharp.Engine) follow it; the Padauk sequences of later steps will follow fpdk.c.
 - **free-pdk/easy-pdk-programmer-hardware** (Rev 1.2 schematic): the analog stage below copies its design.
 - **"Clean room analysis of the PMS150C/PFS154 programming sequence" v0.4** (cpldcpu, free-pdk/fppa-pdk-documentation),
   and everyone on the EEVblog and mikrocontroller.net threads who reverse-engineered the Padauk programming protocol.
 
-Copyright (C) 2026 Ahmed Seada. This program is free software: you can redistribute it and/or modify it under the
+PdkSharp: Copyright (C) 2026 Ahmed Seada, GPL-3.0-or-later. This program is free software: you can redistribute it and/or modify it under the
 terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License,
 or (at your option) any later version. See [LICENSE](LICENSE). ChipSharp itself (referenced, not included) is
 Apache-2.0, which GPL-3.0 code may use.
@@ -46,12 +48,12 @@ Apache-2.0, which GPL-3.0 code may use.
 ## How it is built
 
 ```
-src/PadaukProgrammer.Engine   the engine, the same on every board: frames, commands, the IC buffer, the supplies'
+src/PdkSharp.Engine   the engine, the same on every board: frames, commands, the IC buffer, the supplies'
                               regulation (Supplies.cs), the Padauk sequences (Padauk.cs), calibration (Calibration.cs)
                               and run mode (RunMode.cs). Plain C#, no reference to ChipSharp: the tests run it on the PC.
-src/PadaukProgrammer.Esp32    the classic ESP32's firmware: its board layer (Pins.cs, Esp32Board.cs, UartLink.cs) and
+src/PdkSharp.Esp32    the classic ESP32's firmware: its board layer (Pins.cs, Esp32Board.cs, UartLink.cs) and
                               Program.cs, the main loop. References the engine and ChipSharp.Hardware.
-tests/PadaukProgrammer.Tests  the engine on the PC with a fake link, a fake board (its analog stage modelled) and a
+tests/PdkSharp.Tests  the engine on the PC with a fake link, a fake board (its analog stage modelled) and a
                               fake PFS154 in the socket (xUnit)
 tools/                        setup-chipsharp.ps1, build.ps1, emulator-check.ps1, link-test.ps1, meter.ps1,
                               bench.ps1 (the bit sequences timed on the ESP32 in ChipSharp's simulator)
@@ -195,7 +197,7 @@ and its ESP32 toolchain (`chipsharp setup -t esp32-devkitc`).
 
 ```
 powershell -ExecutionPolicy Bypass -File tools\setup-chipsharp.ps1     # chipsharp + chipsim from ..\ChipSharp into .tools\
-dotnet test tests\PadaukProgrammer.Tests                               # the engine on the PC
+dotnet test tests\PdkSharp.Tests                               # the engine on the PC
 powershell -ExecutionPolicy Bypass -File tools\build.ps1               # the ESP32 firmware
 powershell -ExecutionPolicy Bypass -File tools\emulator-check.ps1      # the firmware in chipsim esp32, byte for byte
 ```
@@ -313,7 +315,7 @@ it (14.5-15.5 V), and connect its ground to the ESP32's GND. The target-line res
 | Padauk chips: PFS154-S08 x10, PFS154-S16/D16 x5, PMS150C-S08/D08 x10 | the targets | **buy after step 2** |
 
 ## Real-board checklist for step 1 (no chip in any socket; nothing wired but optional LEDs/button)
-1. Build as above, then flash: `.tools\chipsharp\chipsharp.exe flash src\PadaukProgrammer.Esp32\bin\Release\net10.0\PadaukProgrammer.Esp32.dll -t esp32-devkitc --port COM6`
+1. Build as above, then flash: `.tools\chipsharp\chipsharp.exe flash src\PdkSharp.Esp32\bin\Release\net10.0\PdkSharp.Esp32.dll -t esp32-devkitc --port COM6`
    (your board's port). With LEDs wired, all three flash for 100 ms when it starts.
 2. Install easypdkprog: `.tools\chipsharp\chipsharp.exe setup -t pfs154-bare`.
 3. With the port: `easypdkprog -p COM6 -v probe`. Expected: `FREE-PDK EASY PROG - Hardware:9.1 Firmware:0.6 Protocol:1.3`,
