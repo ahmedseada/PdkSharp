@@ -118,7 +118,9 @@ internal struct Rp2Board : IBoard
         ReferenceMillivoltsValue * FilterThousandths / 1000 * (supply == Supply.Vdd ? VddGainThousandths : VppGainThousandths) / 1000;
 
     // easypdkprog 1.3's table needs at most VDD 5.8 V and VPP 11.0 V; a request above is refused, never clamped (as on
-    // the ESP32)
+    // the ESP32). A PMS150G's write may ask up to 6.6 V (the engine's Padauk.Pms150gVddMillivolts); a request above this
+    // stage's 6.33 V top (ChipSharp asks 6.5 V) stops at the top step short of it, and the write fails before its first
+    // pulse, nothing written
     public readonly int LimitMillivolts(Supply supply) => supply == Supply.Vdd ? 6000 : 11000;
 
     public readonly void SetControl(Supply supply, int step) =>

@@ -67,7 +67,7 @@ The owner's chips (easypdkprog 1.3's data; the highest voltages are the most any
 | PFS122 | PDK14 | flash | `-n PFS172` (FLASH_2; 1.3 has no PFS122) | 2048 x 14 | 5.3 / 5.5 V | 0x7E0-0x7EF | 0xCA6 (assumed) | `pfs122-bare` |
 | PMS171B | PDK14 | OTP | `-n PMS171B` (OTP2_2) | 1536 x 14 | 5.8 / 10.5 V | 0x5F6-0x5FF | 0xD36 | `pms171b-bare`, `pms171b-bare-8mhz` |
 | PMS150C | PDK13 | OTP | `-n PMS150C` (OTP1_2) | 1024 x 13 | 5.8 / 10.5 V | 0x3F6-0x3FF | 0xA16 | coming with ChipSharp's PDK13 core |
-| PMS150G | PDK13 | OTP | not in 1.3 | 1024 x 13 | 7.0 / 6.5 V | | | not supported (below) |
+| PMS150G | PDK13 | OTP | not in 1.3: ChipSharp's own client (`chipsharp flash -t pms150g-bare`, protocol 1.3, its words scrambled on the PC) | 1024 x 13 | 6.6 (this firmware's most for it; ChipSharp asks 6.5) / 6.5 V | 0x3F5-0x3FF | 0x639 | `pms150g-bare`, `pms150g-bare-8mhz` |
 
 - **What is programmed.** The program memory: a flash chip is erased (the whole chip: the protocol has no page erase),
   written, verified and read; an OTP chip is written once, verified and read, never erased. The oscillator and bandgap
@@ -78,9 +78,11 @@ The owner's chips (easypdkprog 1.3's data; the highest voltages are the most any
   here, and the 16-bit OTP3_1 chips PMC251, PMC271 and PMS271 (PDK16, outside the three cores). 'P' finds an OTP3_1 chip
   as the Easy PDK does (`TYPE:OTP`, `IC is supported: PMC251 ...`); everything else on it answers "FPDK_ERROR: unknown",
   as the Easy PDK firmware does not program them either.
-- **PMS150G: not supported.** easypdkprog 1.3 does not know it; free-pdk's unreleased protocol 1.5 does, with scrambled
-  words and VDD 7.0 V for writing, above every PdkSharp board's 6.0 V limit: such a request is refused, not clamped. Use
-  the PMS150C for PDK13 OTP.
+- **PMS150G: written by ChipSharp's own client, its write's VDD up to 6.6 V.** easypdkprog 1.3 does not know the chip;
+  free-pdk's unreleased protocol 1.5 does, with two facts beyond the PMS150C's protocol: its words are kept scrambled in
+  the chip, and its write asks VDD 7.0 V ("~6.6V works fine", free-pdk's table says). ChipSharp writes it over this
+  firmware's protocol 1.3 itself, the scrambling on the PC, at VDD 6.5 V; this firmware lets a PMS150G's write alone go
+  up to 6.6 V ([The PMS150G](#the-pms150g-66-v-for-its-write-alone)). Every other request keeps the 6.0 V limit.
 - The voltages above stay under the boards' limits (VDD 6.0 V, VPP 11.0 V; the most any chip in easypdkprog 1.3 asks
   is VPP 11.0 V, the PMS154C's). The chips' absolute maximum ratings are in their Padauk datasheets, which were not
   re-read for this table.
@@ -122,7 +124,8 @@ tools/                        setup-chipsharp.ps1, build.ps1, emulator-check.ps1
   +15 V, a broken stage or a divider that reads low cannot push the output far above the request.
 - A request above the board's limits (the ESP32: VDD 6.0 V, VPP 11.0 V; easypdkprog 1.3's table needs at most 5.8 V
   and 11.0 V), or one not reached that way, switches both supplies off and answers 'E'. A request above the limit is
-  refused, never clamped to it: the PMS150G's 7.0 V VDD (only in free-pdk's unreleased protocol 1.5) is refused too.
+  refused, never clamped to it. The one exception: a PMS150G's write, and an 'O' that names the PMS150G, may set VDD
+  up to 6.6 V ([The PMS150G](#the-pms150g-66-v-for-its-write-alone)).
 - **The +15 V switch** (`IBoard.BoostSwitch`): the op-amp stages' +15 V is on only while a supply is. The engine
   switches it on before either supply's control leaves step 0 (the board waits until it is up: 10 ms on the ESP32 and the RP2s),
   and off once both are back at 0: every time the supplies go off (leaving programming mode, 'Q', a failure, the 5 s
@@ -197,6 +200,49 @@ never erases one ('E' is refused without powering the chip), never writes on its
 as the PC asked; nothing is retried), checks the chip's id before every write (another chip, or none, is refused before
 a single pulse), refuses a write whose voltages it cannot reach before the first block, and probes at 4.5 / 2.0 V,
 where no write can execute. easypdkprog itself blank-checks an OTP chip before writing it and verifies after.
+
+### The PMS150G (6.6 V for its write alone)
+The PMS150G is the PMS150C's successor (PDK13, OTP1_2, 1024 x 13, id 0x639), of which the owner has a lot. easypdkprog
+1.3 cannot write it; ChipSharp's own client of this protocol does (`chipsharp flash -t pms150g-bare`, ChipSharp's
+docs/targets/pms150g.md): it scrambles the words on the PC (the first 32 words of every 64, bits 0/11, 2/6 and 4/9
+swapped, as free-pdk's development table says), so to this firmware it is a PMS150C with its own voltages: read at
+2.5/5.5 V then 2.0/2.0 V, written at 3.5/6.5 V then 6.5/6.5 V, blocks of 2 words with 8 pulses of 30 us.
+
+- **The write's VDD.** free-pdk's table asks 7.0 V and notes the Easy PDK's ~6.6 V works; the PMS150G datasheet (V0.12,
+  9.1.8) says Padauk's own writer may put more than 7.8 V on VDD. This firmware refuses VDD above 6.0 V for every request
+  but one: a 'W' whose payload names the PMS150G (id 0x639, OTP1_2, 13-bit words) may set the write's VDD up to 6.6 V
+  (`Padauk.Pms150gVddMillivolts`), and only after the chip in the socket has answered with that id at the command's own
+  voltages (3.5 V VDD), so another chip, or none, never sees it. The command pair, reads, verifies, blank checks,
+  calibration ('C') and run mode ('X') keep 6.0 V. The regulation is the same as for every supply: from below, never left
+  above the request, never past 108 % of it.
+- **The meter check.** 'O' takes an optional third u32, an IC's id: the PMS150G's lets VDD go up to 6.6 V; without it,
+  or with any other, 'O' is as before. `tools\meter.ps1 -Port COM6 -Vdd 6.5 -Vpp 6.5 -Pms150g -Once` sends it.
+- **Which board.** The ESP32's VDD stage tops out at 6.6 V (its DAC's 3.3 V times 2) and reaches the 6.5 V ChipSharp
+  asks. The Pico's and the RP2350-Zero's top out at 6.33 V (their PWM filters' loss): a PMS150G's write fails there
+  before its first pulse (`FPDK_ERROR: setup high vpp/high vdd failed`, ChipSharp says so), the chip still blank. Use the
+  ESP32 board for the PMS150G.
+- **Unchanged:** VPP before VDD into programming mode, VDD off before VPP out, the +15 V on only while a supply is,
+  everything off on a failure, the 5 s quiet switch-off.
+
+Checked in ChipSharp's simulators (ChipSharp branch w3/pms150g): the ESP32 firmware with a simulated PMS150G in chipsim's
+socket, written by ChipSharp's client at VDD 6.50 V, verified, its IHRC calibrated (2 MHz and 8 MHz) and read back; the
+same client against the firmware before this change stops at the write's voltages, the chip blank; the Pico in
+rp2040-sim writes PMS150G words at 6.3 V and refuses 6.5 V. Not yet on a real board.
+
+**Real-board steps for the PMS150G** (after step 6's PMS150C has passed on the ESP32 board):
+1. Flash this firmware (with the PMS150G's change) to the ESP32 board: the LEDs flash 100 ms;
+   `easypdkprog -p COM6 -v probe` still says `Hardware:9.1`, "Nothing found." with the socket empty.
+2. Meter, socket empty: `tools\meter.ps1 -Port COM6 -Vdd 6.5 -Vpp 6.5 -Pms150g -Once`: VDD (socket pin 5 to 12) 6.4 to
+   6.5 V, VPP (pin 8 to 12) 6.4 to 6.5 V, never above 6.6 V. The same without `-Pms150g`: "REFUSED", both off. Below
+   6.4 V for VDD: stop and report the reading.
+3. A PMS150G-S08 in the SOP8 clamshell (pin 1 at the socket's pin 5), LEDs dark: `easypdkprog -p COM6 -v probe` says
+   `found.`, `TYPE:OTP` and `Unsupported IC` (easypdkprog 1.3 does not know it).
+4. One chip: `.tools\chipsharp\chipsharp.exe flash ..\ChipSharp\examples\padauk-blink\bin\Release\net10.0\PadaukBlink.dll
+   -t pms150g-bare --port COM6`: "the socket holds a PMS150G", "blank: writing it", "written and verified", "IHRC
+   calibrated: about 2000000 Hz", "written, verified and read back". On a breadboard (3.3-5 V, an LED on PA4) it blinks.
+   The same command again: "already holds this program", nothing written.
+5. A second chip with `padauk-hello` on `pms150g-bare-8mhz`, then `easypdkprog -p COM6 start`: `Connected @115200 baud`,
+   `Hello World!` lines.
 
 ### Calibration (step 4)
 easypdkprog replaces the program's calibration marker with a loop (`Calibration.cs` has it in words) that toggles PA3

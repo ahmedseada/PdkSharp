@@ -50,9 +50,12 @@ function Get-ProgrammerVersion($io) {
     return [Text.Encoding]::ASCII.GetString($answer.Payload).TrimEnd()
 }
 
-# 'O': VDD and VPP in volts; true when the programmer set them, false when it refused (then both are off).
-function Set-ProgrammerVoltages($io, [double]$Vdd, [double]$Vpp) {
+# 'O': VDD and VPP in volts; true when the programmer set them, false when it refused (then both are off). -IcId adds
+# an IC's id as a third u32: the PMS150G's (0x639, 1593) lets VDD go up to 6.6 V instead of 6.0 V, for the meter check of
+# its write's VDD; no other id changes anything.
+function Set-ProgrammerVoltages($io, [double]$Vdd, [double]$Vpp, [int]$IcId = -1) {
     $payload = [BitConverter]::GetBytes([uint32][Math]::Round($Vdd * 1000)) + [BitConverter]::GetBytes([uint32][Math]::Round($Vpp * 1000))
+    if ($IcId -ge 0) { $payload += [BitConverter]::GetBytes([uint32]$IcId) }
     return (Invoke-ProgrammerCommand $io 'O' ([byte[]]$payload)).Type -eq 'A'
 }
 

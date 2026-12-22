@@ -38,8 +38,10 @@ namespace PdkSharp;
 /// <para>
 /// A request above the board's limit, or one that cannot be met so, fails: the caller then switches both supplies off
 /// (<see cref="Off"/>), as everything that fails does. A request above the limit is refused before anything moves, so
-/// the +15 V is not switched on for it either; there is no clamping to the limit (a chip that asks for more, such as the
-/// PMS150G's 7.0 V VDD in the unreleased protocol 1.5, is refused).
+/// the +15 V is not switched on for it either; there is no clamping to the limit. The limit is the board's
+/// (<see cref="IBoard.LimitMillivolts"/>: VDD 6.0 V, VPP 11.0 V on every board), with one exception, which the caller
+/// gives explicitly: a PMS150G's write may have VDD up to 6.6 V (<see cref="Padauk.Pms150gVddMillivolts"/>), once the
+/// chip in the socket has answered with the PMS150G's id.
 /// </para>
 /// <para>
 /// The +15 V that powers the stages (<see cref="IBoard.BoostSwitch"/>) is on only while a supply is: switched on before
@@ -114,6 +116,15 @@ public static class Supplies
     /// regulation stopped, and the caller switches everything off.
     /// </summary>
     public static bool Set<TBoard>(ref TBoard board, Supply supply, int millivolts)
+        where TBoard : struct, IBoard =>
+        Set(ref board, supply, millivolts, board.LimitMillivolts(supply));
+
+    /// <summary>
+    /// <see cref="Set{TBoard}(ref TBoard, Supply, int)"/> with the limit given: <paramref name="limitMillivolts"/> instead
+    /// of the board's. Only a PMS150G's write and the meter check that names it pass more than the board's (6.6 V VDD:
+    /// <see cref="Padauk.Pms150gVddMillivolts"/>); the regulation is the same, never above the request.
+    /// </summary>
+    public static bool Set<TBoard>(ref TBoard board, Supply supply, int millivolts, int limitMillivolts)
         where TBoard : struct, IBoard
     {
         if (millivolts <= 0)
@@ -122,7 +133,7 @@ public static class Supplies
             return true;
         }
 
-        if (millivolts > board.LimitMillivolts(supply))
+        if (millivolts > limitMillivolts)
         {
             return false;
         }
