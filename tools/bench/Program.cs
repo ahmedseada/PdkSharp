@@ -79,6 +79,7 @@ internal struct BenchBoard : IBoard
     public readonly void SetControl(Supply supply, int step) { }
     public readonly int MeasureMillivolts(Supply supply) => 0;
     public readonly int ReferenceMillivolts => 3300;
+    public readonly void BoostSwitch(bool on) { }
     public readonly int SettleMicroseconds => 0;
     public readonly int SenseToleranceMillivolts => 10;
     public readonly int LineWriteMicroseconds => 3;   // as Esp32Board's
@@ -121,6 +122,19 @@ internal struct BenchBoard : IBoard
     }
 
     public readonly void Pa4Write(bool high) => Pin.Write(21, high);
+    public readonly void Pa0Output()
+    {
+        Pin.Write(22, false);
+        Pin.Output(22);
+    }
+
+    public readonly void Pa0Write(bool high) => Pin.Write(22, high);
+    public readonly void Pa7Output()
+    {
+        Pin.Write(23, false);
+        Pin.Output(23);
+    }
+
     public readonly void TargetUartOpen(int baud) { }
     public readonly int TargetDetectBaud(int timeoutMicroseconds) => 0;
     public readonly void TargetUartClose() { }
