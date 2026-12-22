@@ -13,7 +13,7 @@ public sealed partial class EngineTests
     [GeneratedRegex(@"^FREE-PDK EASY PROG - HW:(\d+)\.(\d+) SW:(\d+)\.(\d+) PROTO:(\d+)\.(\d+)\n")]
     private static partial Regex VersionPattern();
 
-    private const string Version = "FREE-PDK EASY PROG - HW:9.1 SW:0.6 PROTO:1.3\n";
+    private const string Version = "FREE-PDK EASY PROG - HW:9.1 SW:0.7 PROTO:1.3\n";
 
     [Fact]
     public void I_answers_the_version_byte_for_byte()
@@ -39,7 +39,7 @@ public sealed partial class EngineTests
         var match = VersionPattern().Match(Encoding.ASCII.GetString(payload));
         Assert.True(match.Success, Encoding.ASCII.GetString(payload));
         Assert.Equal(("9", "1"), (match.Groups[1].Value, match.Groups[2].Value));
-        Assert.Equal(("0", "6"), (match.Groups[3].Value, match.Groups[4].Value));
+        Assert.Equal(("0", "7"), (match.Groups[3].Value, match.Groups[4].Value));
         Assert.Equal(("1", "3"), (match.Groups[5].Value, match.Groups[6].Value));
     }
 

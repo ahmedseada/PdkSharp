@@ -59,8 +59,24 @@ internal sealed class AnalogStage
 
     public double VppGain { get; set; } = 1 + 20.0 / 6.8;
 
-    /// <summary>The op-amp's supply (0: the +15 V source is missing).</summary>
+    /// <summary>The op-amp's supply, while the board's +15 V switch is on (0: the +15 V source is missing).</summary>
     public double SupplyVolts { get; set; } = 15.0;
+
+    /// <summary>The +15 V switch (IBoard.BoostSwitch): off, the stages have no supply and their outputs sit at the floor.</summary>
+    public bool BoostOn { get; private set; }
+
+    /// <summary>The board switched the +15 V: the stages' outputs follow (the fake target in the socket is told).</summary>
+    public void Boost(bool on)
+    {
+        for (var supply = 0; supply < 2; supply++)
+        {
+            _from[supply] = TrueVolts((Supply)supply);
+            _since[supply] = Now?.Invoke() ?? 0;
+        }
+
+        BoostOn = on;
+        Changed?.Invoke(TrueVolts(Supply.Vdd), TrueVolts(Supply.Vpp));
+    }
 
     /// <summary>How far below its supply the LM358's output can go (TI: 2 V typical at 10 kohm).</summary>
     public double HeadroomVolts { get; set; } = 2.0;
@@ -91,7 +107,7 @@ internal sealed class AnalogStage
     // where the output goes at the present step
     private double Settled(Supply supply)
     {
-        if (SupplyVolts <= 0)
+        if (SupplyVolts <= 0 || !BoostOn)
         {
             return 0;
         }
@@ -176,11 +192,18 @@ internal sealed class BoardState
 
     public int FailAfter { get; set; }
 
+    /// <summary>The method in <see cref="FailOn"/> fails every time from then on, not once.</summary>
+    public bool FailAlways { get; set; }
+
     public void Maybe(string method)
     {
         if (method == FailOn && FailAfter-- <= 0)
         {
-            FailOn = null;
+            if (!FailAlways)
+            {
+                FailOn = null;
+            }
+
             throw new ArgumentOutOfRangeException("pin", $"the fake board's {method} failed");
         }
     }
@@ -191,6 +214,21 @@ internal sealed class BoardState
     public double UartOpenedAtVdd { get; set; }
 
     public int InterruptsOffCount { get; set; }
+
+    /// <summary>
+    /// The supplies' controls and the +15 V switch, in the order the engine set them: "VDD 12", "VPP 0", "boost on",
+    /// "boost off" (a step for VDD and VPP).
+    /// </summary>
+    public List<string> Events { get; } = [];
+
+    /// <summary>What <see cref="Events"/> held when the engine had started (Engine.Start's switch-off), before the test.</summary>
+    public List<string> StartEvents { get; } = [];
+
+    /// <summary>The +15 V switch as the engine last set it.</summary>
+    public bool BoostOn => Analog.BoostOn;
+
+    /// <summary>How long the board's BoostSwitch(true) waits for the +15 V to come up (0: at once).</summary>
+    public int BoostStartMicroseconds { get; set; }
 }
 
 /// <summary>
@@ -211,11 +249,28 @@ internal sealed class TargetLines
 
     public bool Pa4Level { get; set; }
 
+    /// <summary>PA0 an output (an OTP3_1 IC's second clock, during the probe's fifth try).</summary>
+    public bool Pa0IsOutput { get; set; }
+
+    public bool Pa0Level { get; set; }
+
+    /// <summary>PA0's rising edges while it was the programmer's output.</summary>
+    public int Pa0Rises { get; set; }
+
+    /// <summary>PA7 an output, held low (the OTP3_1 probe).</summary>
+    public bool Pa7IsOutput { get; set; }
+
+    /// <summary>The clock's rising edges.</summary>
+    public int ClockRises { get; set; }
+
+    /// <summary>Each time PA0 was made an output: how many rising edges the clock had had by then.</summary>
+    public List<int> Pa0OutputAtClockRise { get; } = [];
+
     public IFakeIc? Ic { get; set; }
 
     public List<string> Contentions { get; } = [];
 
-    public bool Idle => !ClockIsOutput && !DataIsOutput && !Pa4IsOutput;
+    public bool Idle => !ClockIsOutput && !DataIsOutput && !Pa4IsOutput && !Pa0IsOutput && !Pa7IsOutput;
 
     public void CheckContention(string where)
     {
@@ -243,7 +298,23 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
 
     public int LimitMillivolts(Supply supply) => supply == Supply.Vdd ? 6000 : 11000;
 
-    public void SetControl(Supply supply, int step) => state.Analog.Set(supply, step);
+    public void SetControl(Supply supply, int step)
+    {
+        state.Maybe(nameof(SetControl));
+        state.Events.Add($"{(supply == Supply.Vdd ? "VDD" : "VPP")} {step}");
+        state.Analog.Set(supply, step);
+    }
+
+    public void BoostSwitch(bool on)
+    {
+        state.Maybe(nameof(BoostSwitch));
+        state.Events.Add(on ? "boost on" : "boost off");
+        state.Analog.Boost(on);
+        if (on)
+        {
+            state.Nanoseconds += state.BoostStartMicroseconds * 1000L;
+        }
+    }
 
     public int MeasureMillivolts(Supply supply)
     {
@@ -268,6 +339,8 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
         lines.DataIsOutput = false;
         lines.ClockIsOutput = false;
         lines.Pa4IsOutput = false;
+        lines.Pa0IsOutput = false;
+        lines.Pa7IsOutput = false;
         if (lines.ClockHigh)
         {
             lines.ClockHigh = false;   // the pull-down takes the clock low
@@ -295,6 +368,7 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
         lines.ClockHigh = high;
         if (high)
         {
+            lines.ClockRises++;
             lines.Ic?.Rising(lines, state.Nanoseconds);
             lines.CheckContention("a rising clock edge");
         }
@@ -351,6 +425,37 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
             lines.Pa4Level = high;
             lines.Ic?.Pa4Changed(high, state.Nanoseconds);
         }
+    }
+
+    public void Pa0Output()
+    {
+        Call();
+        state.Lines.Pa0IsOutput = true;
+        state.Lines.Pa0Level = false;
+        state.Lines.Pa0OutputAtClockRise.Add(state.Lines.ClockRises);
+    }
+
+    public void Pa0Write(bool high)
+    {
+        Call();
+        var lines = state.Lines;
+        Assert.True(lines.Pa0IsOutput, "PA0 written while it is not an output");
+        if (high != lines.Pa0Level)
+        {
+            lines.Pa0Level = high;
+            if (high)
+            {
+                lines.Pa0Rises++;
+            }
+
+            lines.Ic?.Pa0Changed(lines, high, state.Nanoseconds);
+        }
+    }
+
+    public void Pa7Output()
+    {
+        Call();
+        state.Lines.Pa7IsOutput = true;
     }
 
     public int InterruptsOff()
@@ -497,6 +602,8 @@ internal sealed class Session
         _board = new FakeBoard(Board);
         Engine.Start(ref _board);
         Board.Analog.Moves.Clear();
+        Board.StartEvents.AddRange(Board.Events);
+        Board.Events.Clear();
     }
 
     public BoardState Board { get; } = new();
