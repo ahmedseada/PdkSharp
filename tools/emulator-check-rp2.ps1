@@ -23,10 +23,17 @@
 # comes on 10 ms before it (Rp2Board.BoostSwitch), so the stimuli after a supply comes on leave room for it.
 # Then, as the ESP32's check: 'C' IHRC alone at a 2 MHz and an 8 MHz part clock (159 gates of exactly 1 pass each), and
 # run mode at 57600 and 115200 baud ('X', the IC's 'U', "hello\n" forwarded, 'Q').
-# With -Sense ads1115 there is no ADS1115 in the simulators (yet: a ChipSharp simulator device to come), so only what a
-# missing ADS1115 does is checked: its one transfer at start-up (I2C0, address 0x48) unanswered, the link's frames, 'U'
-# reading VDD and VPP as 0, and an 'O' of 2.0 V / 4.5 V refused: the +15 V on, VDD's PWM up, its first measurement
-# (0 V) under half the model's, VDD's PWM off and the +15 V off, VPP's PWM never moved.
+# With -Sense ads1115 the first run has ChipSharp's simulated ADS1115 on I2C0 (--i2c 0:0x48=ads1115), its A0 at 0.3332 V
+# and A1 at 0.74987 V: 'U' reads exactly 3300 / 1999 / 4498 mV (one conversion, the raw reading scaled), and the rest of
+# the run is the ADC's. Then the same build with no ADS1115 on the bus: its one transfer at start-up (I2C0, address
+# 0x48) unanswered, the link's frames, 'U' reading VDD and VPP as 0, and an 'O' of 2.0 V / 4.5 V refused: the +15 V on,
+# VDD's PWM up, its first measurement (0 V) under half the model's, VDD's PWM off and the +15 V off, VPP's PWM never
+# moved. The ADS1115 build stops there (the second run's stimulus times are the ADC's).
+# With either sense, 'P' at 300 ms with each chip of ChipSharp's simulated socket in turn (--padauk: the chip on the
+# board's pins, its supplies worked out from the PWM through the RC filters and the +15 V switch, their measurements fed
+# back to the ADC or the ADS1115), and an empty socket: 'A', 16 bytes, the chip's raw id (as fpdk.c's probe returns it),
+# VPP 4500, VDD 2000, its type (FLASH 0xF0, OTP1_2 0x12, OTP2_1 0x21, OTP2_2 0x22; 0 for nothing), and the socket's
+# lines in their order, as tools\emulator-check.ps1 checks them on the ESP32.
 param(
     [ValidateSet("pico", "rp2350-zero")][string]$Board = "pico",
     [ValidateSet("usb", "uart")][string]$Link = "usb",
@@ -89,12 +96,13 @@ function Supply($lines, $from) {
 # ---- the first run: the link, 'U', 'O', 'P' ----
 $file = Join-Path $out "link.bin"
 $log = Join-Path $out "link.log"
-$arguments = @('--adc', '26=0.3318V', '--adc', '27=0.7485V', '--input', '6=low@350ms') +
+$senses = if ($Sense -eq "adc") { @('--adc', '26=0.3318V', '--adc', '27=0.7485V') }
+else { @('--i2c', '0:0x48=ads1115', '--adc', '0x48:A0=0.3332V', '--adc', '0x48:A1=0.74987V') }
+$linkArguments = @('--input', '6=low@350ms') +
     (Sent 'I\x00@300ms') + (Sent 'L\x01\x05@330ms') + (Sent 'B\x00@360ms') + (Sent 'L\x05\xaa\xbb@400ms') +
     (Sent 'I\x00@440ms') + (Sent 'R\x00@500ms') + (Sent 'Y\x00@550ms') + (Sent 'U\x00@600ms')
-if ($Sense -eq "adc") { $arguments += (Sent 'O\x08\x00\x00\x00\x00\xe0\x2e\x00\x00@650ms') + (Sent 'P\x00@700ms') }
-else { $arguments += (Sent 'O\x08\xd0\x07\x00\x00\x94\x11\x00\x00@650ms') }
-Run $file $log $(if ($Sense -eq "adc") { 1200 } else { 750 }) $arguments
+$arguments = $senses + $linkArguments + (Sent 'O\x08\x00\x00\x00\x00\xe0\x2e\x00\x00@650ms') + (Sent 'P\x00@700ms')
+Run $file $log 1200 $arguments
 $frames = Frames ([IO.File]::ReadAllBytes($file))
 $version = "FREE-PDK EASY PROG - HW:9.$minor SW:0.7 PROTO:1.3`n"
 foreach ($n in 0, 3) {
@@ -107,27 +115,14 @@ if ((Frame $frames 2 'A' 1)[0] -ne 1) { throw "'B' did not see the button presse
 [void](Frame $frames 5 'E' 0)
 $u = Frame $frames 6 'A' 12
 $reference = U32 $u 0; $vdd = U32 $u 4; $vpp = U32 $u 8
-$expected = if ($Sense -eq "adc") { 1991, 4491 } else { 0, 0 }
-if ($reference -ne 3300 -or [Math]::Abs([int]$vdd - $expected[0]) -gt 15 -or [Math]::Abs([int]$vpp - $expected[1]) -gt 15) {
+# the ADC within its 15 mV; the ADS1115's one conversion exactly
+$expected, $within = if ($Sense -eq "adc") { @(1991, 4491), 15 } else { @(1999, 4498), 0 }
+if ($reference -ne 3300 -or [Math]::Abs([int]$vdd - $expected[0]) -gt $within -or [Math]::Abs([int]$vpp - $expected[1]) -gt $within) {
     throw "'U' read $reference / $vdd / $vpp mV"
 }
 $lines = Get-Content $log
 foreach ($line in "GPIO$led1 high", "GPIO15 high") {
     if (-not ($lines | Where-Object { $_ -match "\] $line$" -and (At $_) -ge 330 })) { throw "no '$line' after 'L' 0x05" }
-}
-
-if ($Sense -eq "ads1115") {
-    [void](Frame $frames 7 'E' 0)
-    if ($frames.Count -ne 8) { throw "more frames than expected: $(Show $frames)" }
-    # Ads1115.Open at start-up: one transfer to 0x48, unanswered; the driver then reads int.MinValue without the bus
-    if (-not ($lines | Where-Object { $_ -match "\] I2C0 0x48 write: no answer" -and (At $_) -lt 300 })) {
-        throw "the start-up did not look for the ADS1115 at 0x48"
-    }
-    $order = (@(Supply $lines 650 | ForEach-Object Event | Select-Object -Unique) -join ", ")
-    if ($order -ne "7 on, 3 on, 3 off, 7 off") { throw "the supplies for 'O' with no ADS1115: $order" }
-    Write-Host "OK: $target (ADS1115, none in the simulator): the start-up's transfer to 0x48 unanswered; the link's frames,"
-    Write-Host "    'L' LEDs, 'B' button; 'U' $reference / $vdd / $vpp mV; 'O' 2.0 / 4.5 V refused: +15 V on, VDD up, VDD off, +15 V off."
-    exit 0
 }
 
 [void](Frame $frames 7 'E' 0)
@@ -147,6 +142,86 @@ $clocks = @($lines | Where-Object { $_ -match "\] GPIO10 high$" -and (At $_) -ge
 if ($clocks -ne 320) { throw "'P' clocked $clocks rising edges on GPIO10, not 320" }
 $pa0 = @($lines | Where-Object { $_ -match "\] GPIO8 high$" -and (At $_) -ge 700 }).Count
 if ($pa0 -ne 29) { throw "'P' clocked $pa0 rising edges on GPIO8 (PA0, OTP3_1's clock), not 29" }
+
+Write-Host "OK: $target ($(if ($Sense -eq 'adc') { 'ADC' } else { 'ADS1115' })): the link's frames, 'L' LEDs, 'B' button; 'U' $reference / $vdd / $vpp mV; 'O' above"
+Write-Host "    the limit refused with no PWM moved and the +15 V off; 'P': 5 tries, each +15 V on, VPP then VDD up, VDD then VPP"
+Write-Host "    off, +15 V off; 320 clocks on PA3 and 29 on PA0 (OTP3_1), nothing found."
+
+# ---- 'P' with each chip in the socket (ChipSharp's --padauk on the board's pins, the measurements fed back) ----
+$socketPins = 'pa3=10,pa6=11,pa4=12,vdd=3x1.918,vpp=2x3.779,boost=7,' +
+    $(if ($Sense -eq "adc") { 'vdd-sense=26/6,vpp-sense=27/6' } else { 'vdd-sense=0x48:A0/6,vpp-sense=0x48:A1/6' })
+$socketBus = if ($Sense -eq "adc") { @() } else { @('--i2c', '0:0x48=ads1115') }
+# the chip: its raw id and type in 'P''s answer, and the socket's lines that must come, in order
+$chips = [ordered]@{
+    pfs154 = 0xAA1, 0xF0, @('PFS154 programming mode \(VPP ', 'PFS154 read command at VDD .*; answered 0x0aa1$')
+    pfs173 = 0xEA2, 0xF0, @('PFS173 programming mode \(VPP ', 'PFS173 read command at VDD .*; answered 0x0ea2$')
+    pfs172 = 0x653, 0xF0, @('PFS172 programming mode \(VPP ', 'PFS172 command 0x6 at VDD .*; answered 0x0ca6$')
+    pfs122 = 0x653, 0xF0, @('PFS122 programming mode \(VPP ', 'PFS122 command 0x6 at VDD .*; answered 0x0ca6$')
+    pms150c = 0x28580, 0x12, @('PMS150C programming mode \(VPP ', 'PMS150C write command at VDD ')
+    pms154c = 0xE060, 0x12, @('PMS154C programming mode \(VPP ', 'PMS154C write command at VDD ')
+    pms171b = 0xD360, 0x22, @('PMS171B key 0xa5a5a5a7 at VDD .*: not its own, ignored until VDD goes$', 'PMS171B programming mode \(VPP ', 'PMS171B write command at VDD ')
+    pms152 = 0xA270, 0x22, @('PMS152 key 0xa5a5a5a7 at VDD .*: not its own, ignored until VDD goes$', 'PMS152 programming mode \(VPP ', 'PMS152 write command at VDD ')
+    pms133 = 0x1832, 0x21, @('PMS133 key 0xa5a5a5a7 at VDD .*: not its own, ignored until VDD goes$', 'PMS133 programming mode \(VPP ', 'PMS133 write command at VDD ')
+    empty = 0, 0, @('empty VDD up with VPP .*: nothing in the socket$')
+}
+function Socket($lines) { @($lines | Where-Object { $_ -match '\] socket ' } | ForEach-Object { $_ -replace '^.*\] socket ', '' }) }
+# the patterns, each matched by a socket line after the one before matched
+function InOrder($lines, $patterns) {
+    $at = 0
+    foreach ($pattern in $patterns) {
+        while ($at -lt $lines.Count -and $lines[$at] -notmatch $pattern) { $at++ }
+        if ($at -ge $lines.Count) { return $false }
+        $at++
+    }
+    $true
+}
+foreach ($chip in $chips.Keys) {
+    $id, $type, $patterns = $chips[$chip]
+    $fileP = Join-Path $out "socket-$chip.bin"
+    $logP = Join-Path $out "socket-$chip.log"
+    # 'P' takes about 0.3 s with the ADC; the ADS1115's conversions make each try longer (on the RP2350-Zero up to
+    # 0.22 s a try: a PMS133, found on the fourth, answers at about 1.08 s)
+    Run $fileP $logP $(if ($Sense -eq "adc") { 1000 } else { 1600 }) ($socketBus + @('--padauk', "$chip,$socketPins") + (Sent 'P\x00@300ms'))
+    $answer = [IO.File]::ReadAllBytes($fileP)
+    $expectedP = [Collections.Generic.List[byte]]::new()
+    $expectedP.AddRange([byte[]](0x41, 16, 0))
+    foreach ($word in $id, 4500, 2000, $type) { $expectedP.AddRange([BitConverter]::GetBytes([uint32]$word)) }
+    if (-not [Linq.Enumerable]::SequenceEqual([byte[]]$answer, [byte[]]$expectedP.ToArray())) { throw "'P' with a $chip answered $(& $hex $answer)" }
+    $socket = Socket (Get-Content $logP)
+    if (-not (InOrder $socket $patterns)) { $socket | ForEach-Object { Write-Host "  $_" }; throw "the socket's lines for 'P' with a $chip" }
+    if ($chip -eq 'empty' -and @($socket | Where-Object { $_ -match 'nothing in the socket' }).Count -ne 5) { throw "the empty socket's tries: $($socket -join '; ')" }
+}
+Write-Host "OK: $target ($Sense): 'P' with each chip in the socket: $(($chips.Keys | ForEach-Object { "$_ 0x$($chips[$_][0].ToString('X'))/0x$($chips[$_][1].ToString('X2'))" }) -join ', ')"
+
+if ($Sense -eq "ads1115") {
+    # the same build with no ADS1115 on the bus
+    $file = Join-Path $out "link-missing.bin"
+    $log = Join-Path $out "link-missing.log"
+    Run $file $log 750 ($linkArguments + (Sent 'O\x08\xd0\x07\x00\x00\x94\x11\x00\x00@650ms'))
+    $frames = Frames ([IO.File]::ReadAllBytes($file))
+    foreach ($n in 0, 3) {
+        $text = [Text.Encoding]::ASCII.GetString((Frame $frames $n 'A' $version.Length))
+        if ($text -ne $version) { throw "frame $n is '$text', not the version" }
+    }
+    [void](Frame $frames 1 'A' 0)
+    if ((Frame $frames 2 'A' 1)[0] -ne 1) { throw "'B' did not see the button pressed: $(Show $frames)" }
+    [void](Frame $frames 4 'E' 0)
+    [void](Frame $frames 5 'E' 0)
+    $u = Frame $frames 6 'A' 12
+    if ((U32 $u 0) -ne 3300 -or (U32 $u 4) -ne 0 -or (U32 $u 8) -ne 0) { throw "'U' with no ADS1115 read $(U32 $u 0) / $(U32 $u 4) / $(U32 $u 8) mV" }
+    $lines = Get-Content $log
+    [void](Frame $frames 7 'E' 0)
+    if ($frames.Count -ne 8) { throw "more frames than expected: $(Show $frames)" }
+    # Ads1115.Open at start-up: one transfer to 0x48, unanswered; the driver then reads int.MinValue without the bus
+    if (-not ($lines | Where-Object { $_ -match "\] I2C0 0x48 write: no answer" -and (At $_) -lt 300 })) {
+        throw "the start-up did not look for the ADS1115 at 0x48"
+    }
+    $order = (@(Supply $lines 650 | ForEach-Object Event | Select-Object -Unique) -join ", ")
+    if ($order -ne "7 on, 3 on, 3 off, 7 off") { throw "the supplies for 'O' with no ADS1115: $order" }
+    Write-Host "OK: $target (ADS1115, none on the bus): the start-up's transfer to 0x48 unanswered; the link's frames,"
+    Write-Host "    'L' LEDs, 'B' button; 'U' 3300 / 0 / 0 mV; 'O' 2.0 / 4.5 V refused: +15 V on, VDD up, VDD off, +15 V off."
+    exit 0
+}
 
 # ---- the second run: 'C' and run mode ----
 $file2 = Join-Path $out "steps45.bin"
@@ -195,10 +270,7 @@ if ($runOrder -ne "7 on, 3 on, 3 off, 7 off") { throw "the supplies in run mode:
 if (-not ($run | Where-Object { $_.Event -eq "3 off" -and $_.At -ge 2240 })) { throw "'Q' did not switch VDD off" }
 if (-not ($run | Where-Object { $_.Event -eq "7 off" -and $_.At -ge 2240 })) { throw "'Q' did not switch the +15 V off" }
 
-Write-Host "OK: $target (ADC): the link's frames, 'L' LEDs, 'B' button; 'U' $reference / $vdd / $vpp mV; 'O' above the limit"
-Write-Host "    refused with no PWM moved and the +15 V off; 'P': 5 tries, each +15 V on, VPP then VDD up, VDD then VPP off,"
-Write-Host "    +15 V off; 320 clocks on PA3 and 29 on PA0 (OTP3_1), nothing found."
-Write-Host "    'C' IHRC -> trim $trim at $clock Hz (159 gates of 1 pass each); 'C' bandgap -> 0x$($value.ToString('X2')) ($($steps.Count) gates);"
+Write-Host "OK: $target (ADC): 'C' IHRC -> trim $trim at $clock Hz (159 gates of 1 pass each); 'C' bandgap -> 0x$($value.ToString('X2')) ($($steps.Count) gates);"
 Write-Host "    'X' -> 'Connected @9600 baud', 'hello' forwarded, 'hi' to UART1; 'Q' VDD off, then the +15 V."
 
 # ---- 'C' IHRC at a 2 MHz and an 8 MHz part clock (ChipSharp's PFS154 programs calibrate at 2 MHz, its -8mhz targets
