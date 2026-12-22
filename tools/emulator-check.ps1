@@ -34,8 +34,18 @@
 # examples at 8 MHz: PA3 at 1.14 MHz, 625 ns for each gate to end in), the part's clock climbing from 84 % to 100 % in
 # 9 steps of 100 ms (chipsim's --loop goes up to 8 MHz), so the sweep finds the clock asked for from about its 57th (2 MHz)
 # or 80th (8 MHz) value on, within 1 kHz; each of the 159 gates exactly 1 pass.
-# Last, run mode at 57600 and 115200 baud (free-pdk's examples' speed): 'X', the IC's 'U' pulses on PA7 for 1 ms (a
+# Then run mode at 57600 and 115200 baud (free-pdk's examples' speed): 'X', the IC's 'U' pulses on PA7 for 1 ms (a
 # square wave at half the speed), "hello\n" from the IC, 'Q': "Connected @<baud> baud\n", the text, 'Q''s answer.
+# Last, a Padauk chip in the socket (ChipSharp's chipsim --padauk: the chip on the ESP32's pins, its supplies worked out
+# from the DACs through their stages and the +15 V switch, their measurements fed back to ADC1, no --adc): 'P' at 600 ms
+# with each chip chipsim has, and an empty socket, answers 'A', 16 bytes: the chip's raw id (as fpdk.c's probe returns
+# it), VPP 4500, VDD 2000, its type (FLASH 0xF0, OTP1_2 0x12, OTP2_1 0x21, OTP2_2 0x22; 0 for nothing), with the socket's
+# lines in their order (programming mode, then the key the chip answers; an OTP2_x chip ignores the OTP1_2 try's key; an
+# empty socket says so on each of the five tries). And easypdkprog's flows on a chip whose memory a file keeps: a PFS154
+# erased ('E', 2 pulses of 5 ms at VDD 3 V, VPP 9 V), blank-checked ('Z', 2031 words read), 8 words written ('S', 'W': 6 of
+# them, the 2 blank ones skipped, at VDD 5.8 V, VPP 8.5 V, pulses of about 16.5 us), verified ('V'), read back ('R', 'G');
+# a PMS150C (OTP1_2) blank-checked (its id session first: 1014 words read), 4 words written at VDD 5.8 V, VPP 10.5 V
+# (pulses of about 31 us), read back; then the same PMS150C again, whose blank check now fails.
 $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot -Parent
 $chipsim = Join-Path $repo ".tools\chipsim\chipsim.exe"
@@ -254,3 +264,133 @@ foreach ($baud in 57600, 115200) {
     }
     Write-Host "OK: run mode at $baud baud: 'X', 'Connected @$baud baud', 'hello' forwarded, 'Q'"
 }
+
+# ---- 'P' with each chip in the socket (chipsim's --padauk on the ESP32's pins) ----
+$socketPins = 'pa3=GPIO18,pa6=GPIO19,pa4=GPIO21,vdd=GPIO26x2,vpp=GPIO25x3.941,boost=GPIO27,vdd-sense=GPIO34/6-0.142,vpp-sense=GPIO35/6-0.142'
+# the chip: its raw id and type in 'P''s answer, and the socket's lines that must come, in order
+$chips = [ordered]@{
+    pfs154 = 0xAA1, 0xF0, @('PFS154 programming mode \(VPP ', 'PFS154 read command at VDD .*; answered 0x0aa1$')
+    pfs173 = 0xEA2, 0xF0, @('PFS173 programming mode \(VPP ', 'PFS173 read command at VDD .*; answered 0x0ea2$')
+    pfs172 = 0x653, 0xF0, @('PFS172 programming mode \(VPP ', 'PFS172 command 0x6 at VDD .*; answered 0x0ca6$')
+    pfs122 = 0x653, 0xF0, @('PFS122 programming mode \(VPP ', 'PFS122 command 0x6 at VDD .*; answered 0x0ca6$')
+    pms150c = 0x28580, 0x12, @('PMS150C programming mode \(VPP ', 'PMS150C write command at VDD ')
+    pms154c = 0xE060, 0x12, @('PMS154C programming mode \(VPP ', 'PMS154C write command at VDD ')
+    pms171b = 0xD360, 0x22, @('PMS171B key 0xa5a5a5a7 at VDD .*: not its own, ignored until VDD goes$', 'PMS171B programming mode \(VPP ', 'PMS171B write command at VDD ')
+    pms152 = 0xA270, 0x22, @('PMS152 key 0xa5a5a5a7 at VDD .*: not its own, ignored until VDD goes$', 'PMS152 programming mode \(VPP ', 'PMS152 write command at VDD ')
+    pms133 = 0x1832, 0x21, @('PMS133 key 0xa5a5a5a7 at VDD .*: not its own, ignored until VDD goes$', 'PMS133 programming mode \(VPP ', 'PMS133 write command at VDD ')
+    empty = 0, 0, @('empty VDD up with VPP .*: nothing in the socket$')
+}
+function Socket($lines) { @($lines | Where-Object { $_ -match '\] socket ' } | ForEach-Object { $_ -replace '^.*\] socket ', '' }) }
+# the patterns, each matched by a socket line after the one before matched
+function InOrder($lines, $patterns) {
+    $at = 0
+    foreach ($pattern in $patterns) {
+        while ($at -lt $lines.Count -and $lines[$at] -notmatch $pattern) { $at++ }
+        if ($at -ge $lines.Count) { return $false }
+        $at++
+    }
+    $true
+}
+foreach ($chip in $chips.Keys) {
+    $id, $type, $patterns = $chips[$chip]
+    $uart5 = Join-Path $out "uart0-socket-$chip.bin"
+    $logFile5 = Join-Path $out "chipsim-socket-$chip.log"
+    & $chipsim esp32 $image --ms 1000 --uart0 $uart5 --padauk "$chip,$socketPins" --send 'UART0=P\x00@600ms' *> $logFile5
+    if ($LASTEXITCODE -ne 0) { Get-Content $logFile5 | Select-Object -Last 20; throw "chipsim failed ($LASTEXITCODE)" }
+    $answer = [IO.File]::ReadAllBytes($uart5)
+    $expected = [Collections.Generic.List[byte]]::new()
+    $expected.AddRange([byte[]](0x41, 16, 0))
+    foreach ($word in $id, 4500, 2000, $type) { $expected.AddRange([BitConverter]::GetBytes([uint32]$word)) }
+    if (-not [Linq.Enumerable]::SequenceEqual([byte[]]$answer, [byte[]]$expected.ToArray())) { throw "'P' with a $chip answered $(& $hex $answer)" }
+    $socket = Socket (Get-Content $logFile5)
+    if (-not (InOrder $socket $patterns)) { $socket | ForEach-Object { Write-Host "  $_" }; throw "the socket's lines for 'P' with a $chip" }
+    if ($chip -eq 'empty' -and @($socket | Where-Object { $_ -match 'nothing in the socket' }).Count -ne 5) { throw "the empty socket's tries: $($socket -join '; ')" }
+}
+Write-Host "OK: 'P' with each chip in the socket: $(($chips.Keys | ForEach-Object { "$_ 0x$($chips[$_][0].ToString('X'))/0x$($chips[$_][1].ToString('X2'))" }) -join ', ')"
+
+# ---- easypdkprog's flows on a chip whose memory a file keeps (fpdkusb.c's payloads) ----
+function U16($value) { [BitConverter]::GetBytes([uint16]$value) }
+function U32($value) { [BitConverter]::GetBytes([uint32]$value) }
+function Frame($command, [byte[]]$payload) { , [byte[]](@([byte][char]$command, [byte]$payload.Length) + $payload) }
+function Escaped([byte[]]$bytes) { ($bytes | ForEach-Object { '\x' + $_.ToString('x2') }) -join '' }
+# the IC's id and type, then VDD and VPP for the command, then for the operation, in millivolts
+function Head($id, $type, $command, $operation) { [byte[]]((U16 $id) + @([byte]$type) + (U32 $command[0]) + (U32 $command[1]) + (U32 $operation[0]) + (U32 $operation[1])) }
+function ReadFrame($id, $type, $command, $read, $address, $addressBits, $dataBits, $count) {
+    Frame 'R' ((Head $id $type $command $read) + (U16 $address) + @([byte]$addressBits) + (U16 0) + @([byte]$dataBits) + (U16 $count)) }
+function WriteFrame($id, $type, $command, $write, $address, $addressBits, $dataBits, $count, $block, $groups, $pulses) {
+    Frame 'W' ((Head $id $type $command $write) + (U16 $address) + @([byte]$addressBits) + (U16 0) + @([byte]$dataBits) + (U16 $count) + @([byte]$block, [byte]$groups, [byte]$pulses)) }
+function EraseFrame($id, $type, $command, $erase, $clocks) { Frame 'E' ((Head $id $type $command $erase) + @([byte]$clocks)) }
+function BlankFrame($id, $type, $command, $read, $addressBits, $dataBits, $words, $start, $end) {
+    Frame 'Z' ((Head $id $type $command $read) + @([byte]$addressBits, [byte]$dataBits) + (U16 $words) + @([byte]0) + (U16 $start) + (U16 $end)) }
+function VerifyFrame($id, $type, $command, $read, $address, $addressBits, $dataBits, $count) {
+    Frame 'V' ((Head $id $type $command $read) + (U16 $address) + @([byte]$addressBits) + (U16 0) + @([byte]$dataBits) + (U16 $count) + @([byte]0) + (U16 0xFFFF) + (U16 0xFFFF)) }
+function SetFrame([byte[]]$data) { Frame 'S' ((U16 0) + $data) }
+function GetFrame($count) { Frame 'G' ((U16 0) + (U16 $count)) }
+function Words([int[]]$words) { [byte[]]($words | ForEach-Object { [BitConverter]::GetBytes([uint16]$_) } | ForEach-Object { $_ }) }
+function Flow($name, $chip, $file, $milliseconds, $sends) {
+    $capture = Join-Path $out "uart0-flow-$name.bin"
+    $log = Join-Path $out "chipsim-flow-$name.log"
+    $arguments = @()
+    foreach ($send in $sends) { $arguments += @('--send', "UART0=$(Escaped $send[1])@$($send[0])ms") }
+    & $chipsim esp32 $image --ms $milliseconds --uart0 $capture --padauk "$chip,$socketPins,file=$file" @arguments *> $log
+    if ($LASTEXITCODE -ne 0) { Get-Content $log | Select-Object -Last 20; throw "chipsim failed ($LASTEXITCODE)" }
+    $list = [Collections.Generic.List[object]]::new()
+    $bytes = [IO.File]::ReadAllBytes($capture)
+    for ($i = 0; $i + 3 -le $bytes.Length;) {
+        $length = $bytes[$i + 1] + 256 * $bytes[$i + 2]
+        $payload = if ($length -gt 0) { & $hex $bytes[($i + 3)..($i + 2 + $length)] } else { "" }
+        $list.Add([pscustomobject]@{ Type = [char]$bytes[$i]; Payload = $payload })
+        $i += 3 + $length
+    }
+    return $list, @(Socket (Get-Content $log))
+}
+function Answers($answers, [string[]]$expected, $what) {
+    $shown = ($answers | ForEach-Object { "$($_.Type)[$($_.Payload)]" }) -join " "
+    if ($shown -ne ($expected -join " ")) { throw "$what answered $shown, not $($expected -join ' ')" }
+}
+
+# a PFS154 (FLASH_1, id 0xAA1): erase, blank check, 8 words written at 0x10, verified, read back into the buffer
+$pfs154 = Join-Path $out "socket-pfs154.hex"
+Remove-Item $pfs154 -ErrorAction SilentlyContinue
+$data = Words @(0x0070, 0x1234, 0x2fff, 0x3ffe, 0x0001, 0x3fff, 0x3fff, 0x0abc)
+$answers, $socket = Flow 'pfs154' 'pfs154' $pfs154 3000 @(
+    , @(200, (EraseFrame 0xAA1 0xF1 @(2500, 5500) @(3000, 9000) 2))
+    , @(500, (BlankFrame 0xAA1 0xF1 @(2500, 5500) @(2500, 5500) 13 14 2048 0x7E0 0x7F0))
+    , @(1400, (SetFrame $data))
+    , @(1450, (WriteFrame 0xAA1 0xF1 @(2500, 5500) @(5800, 8500) 0x10 13 14 8 4 1 8))
+    , @(1900, (VerifyFrame 0xAA1 0xF1 @(2500, 5500) @(2500, 5500) 0x10 13 14 8))
+    , @(2200, (ReadFrame 0xAA1 0xF1 @(2500, 5500) @(2500, 5500) 0x10 13 14 8))
+    , @(2400, (GetFrame 16)))
+Answers $answers @('A[A1 0A]', 'A[A1 0A]', 'A[]', 'A[A1 0A]', 'A[A1 0A]', 'A[A1 0A]', "A[$(& $hex $data)]") "the PFS154's flows"
+foreach ($pattern in '^PFS154 erased: 2 pulses of 5\.0 ms at VDD 2\.9\d V, VPP 8\.9\d V$', '^PFS154 read 2031 words, 0x000 to 0x7ff, at VDD ',
+    '^PFS154 wrote 2 blocks, 6 words from 0x010 to 0x017, at VDD 5\.8\d V, VPP 8\.4\d V; pulses 1[56]\.\d to 1[67]\.\d us$',
+    '^PFS154 read 8 words, 0x010 to 0x017, at VDD ') {
+    if (-not ($socket | Where-Object { $_ -match $pattern })) { $socket | ForEach-Object { Write-Host "  $_" }; throw "no socket line '$pattern' in the PFS154's flows" }
+}
+if (-not (Test-Path $pfs154)) { throw "the socket did not keep the PFS154's memory in $pfs154" }
+
+# a PMS150C (OTP1_2, id 0xA16): blank check (its id session first), 4 words written at 0, read back; then again: not blank
+$pms150c = Join-Path $out "socket-pms150c.bin"
+Remove-Item $pms150c -ErrorAction SilentlyContinue
+$otp = Words @(0x0070, 0x1234, 0x0aaa, 0x0555)
+$answers, $socket = Flow 'pms150c' 'pms150c' $pms150c 2000 @(
+    , @(200, (BlankFrame 0xA16 0x12 @(3000, 5000) @(3000, 5000) 12 13 1024 0x3F6 0x400))
+    , @(700, (SetFrame $otp))
+    , @(750, (WriteFrame 0xA16 0x12 @(4300, 8000) @(5800, 10500) 0 12 13 4 2 1 8))
+    , @(1300, (ReadFrame 0xA16 0x12 @(3000, 5000) @(3000, 5000) 0 12 13 4))
+    , @(1600, (GetFrame 8)))
+Answers $answers @('A[16 0A]', 'A[]', 'A[16 0A]', 'A[16 0A]', "A[$(& $hex $otp)]") "the PMS150C's flows"
+foreach ($pattern in '^PMS150C read 1014 words, 0x000 to 0x3f5, at VDD ',
+    '^PMS150C wrote 2 blocks, 4 words from 0x000 to 0x003, at VDD 5\.8\d V, VPP 10\.4\d V; pulses 3[01]\.\d to 3[12]\.\d us$',
+    '^PMS150C read 4 words, 0x000 to 0x003, at VDD ') {
+    if (-not ($socket | Where-Object { $_ -match $pattern })) { $socket | ForEach-Object { Write-Host "  $_" }; throw "no socket line '$pattern' in the PMS150C's flows" }
+}
+if (-not (InOrder $socket @('^PMS150C write command at VDD 2\.9\d V, VPP 5\.0\d V$', '^PMS150C read 1014 words'))) {
+    throw "the PMS150C's blank check did not start with its id session"
+}
+$again, $socket = Flow 'pms150c-again' 'pms150c' $pms150c 700 @(, @(200, (BlankFrame 0xA16 0x12 @(3000, 5000) @(3000, 5000) 12 13 1024 0x3F6 0x400)))
+if ($again.Count -ne 1 -or ($again[0].Type -eq 'A' -and $again[0].Payload -eq '16 0A')) {
+    throw "the written PMS150C's blank check answered $(($again | ForEach-Object { "$($_.Type)[$($_.Payload)]" }) -join ' ')"
+}
+Write-Host "OK: the socket's flows: a PFS154 erased, blank, 6 of 8 words written, verified and read back; a PMS150C blank, written,"
+Write-Host "    read back, and not blank the next time ($($again[0].Type)[$($again[0].Payload)])"

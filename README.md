@@ -297,6 +297,9 @@ edges on GPIO18 (OTP3_1's key: 59) and 29 on GPIO22 (PA0, its id's clock), and e
 on 10 ms before VPP's DAC moves and off after VDD's and VPP's DACs are at 0; the refused 'O' never switches it on.
 The check's stimuli after a supply comes on (PA0 low for the bandgap, the IC's 'U' in run mode) are 10 ms later than
 before, for the +15 V's start. `tools\bench.ps1` builds the same image as before, byte for byte.
+With ChipSharp's simulated socket and ADS1115 (ChipSharp 3881621), the checks run 'P' with each of nine chips and an
+empty socket, easypdkprog's flows on a PFS154 and a PMS150C, and the RP2 ADS1115 builds on a real ADS1115 ('U' 3300 /
+1999 / 4498 mV).
 The RP2s need `chipsharp setup -t pico-usb` (or `-t rp2350-zero-usb`: LLVM, plus Node.js with `--with-emulators`) and,
 for the check, `npm ci` once in `..\ChipSharp\tools\rp2040-sim` and `..\ChipSharp\tools\rp2350-sim`. The second host
 (ChipSharp eec5e88): pico-usb 44.3 KB flash (RAM 10.9 KB and the 224 KB heap), rp2350-zero-usb 47.0 KB (10.2 KB and

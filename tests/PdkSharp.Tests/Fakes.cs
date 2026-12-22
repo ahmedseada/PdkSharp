@@ -70,6 +70,7 @@ internal sealed class AnalogStage
     {
         for (var supply = 0; supply < 2; supply++)
         {
+            _first[supply] = FirstPole((Supply)supply);
             _from[supply] = TrueVolts((Supply)supply);
             _since[supply] = Now?.Invoke() ?? 0;
         }
@@ -93,10 +94,28 @@ internal sealed class AnalogStage
     /// <summary>The stage's time constant (an RC filter's), in microseconds; 0: it follows its control at once (a DAC).</summary>
     public double LagMicroseconds { get; set; }
 
+    /// <summary>
+    /// How many equal RC stages of <see cref="LagMicroseconds"/> the lag has: 1, or 2 (the RP2 boards' PWM through two RC
+    /// poles of 0.47 ms: the first u + a e^(-t/tau), the second u + (b + a t / tau) e^(-t/tau) after a step to u).
+    /// </summary>
+    public int Poles { get; set; } = 1;
+
+    /// <summary>The measurement's ADC: its full scale at the pin, in volts, and its counts (12 bits against 3.3 V; an ADS1115 at +-2.048 V: 32768).</summary>
+    public double SenseFullScaleVolts { get; set; } = 3.3;
+
+    public int SenseCounts { get; set; } = 4096;
+
+    /// <summary>
+    /// <see cref="Highest"/> also follows the outputs through the board's delays (a step of 0.1 ms), not only at each
+    /// change: a lagging output reaches its highest between changes.
+    /// </summary>
+    public bool TrackDelays { get; set; }
+
     /// <summary>The board's clock, for the lag (the fake board sets it).</summary>
     public Func<long>? Now { get; set; }
 
     private readonly double[] _from = new double[2];   // where each output was when its control last changed
+    private readonly double[] _first = new double[2];  // and, with two poles, where the first pole's output was
     private readonly long[] _since = new long[2];       // and when
 
     /// <summary>The highest true output each supply has had, in volts.</summary>
@@ -125,8 +144,32 @@ internal sealed class AnalogStage
             return target;
         }
 
-        var elapsed = (Now() - _since[(int)supply]) / 1000.0;
-        return target + (_from[(int)supply] - target) * Math.Exp(-elapsed / LagMicroseconds);
+        var t = (Now() - _since[(int)supply]) / 1000.0 / LagMicroseconds;
+        return Poles == 2
+            ? target + (_from[(int)supply] - target + (_first[(int)supply] - target) * t) * Math.Exp(-t)
+            : target + (_from[(int)supply] - target) * Math.Exp(-t);
+    }
+
+    // the first of two poles' output (with one pole, the output itself)
+    private double FirstPole(Supply supply)
+    {
+        var target = Settled(supply);
+        if (Poles != 2 || LagMicroseconds <= 0 || Now is null)
+        {
+            return TrueVolts(supply);
+        }
+
+        var t = (Now() - _since[(int)supply]) / 1000.0 / LagMicroseconds;
+        return target + (_first[(int)supply] - target) * Math.Exp(-t);
+    }
+
+    /// <summary>Notes each output where it is now in <see cref="Highest"/>.</summary>
+    public void Track()
+    {
+        for (var supply = 0; supply < 2; supply++)
+        {
+            Highest[supply] = Math.Max(Highest[supply], TrueVolts((Supply)supply));
+        }
     }
 
     /// <summary>Told each time a supply changes (the fake target in the socket), with the true VDD and VPP.</summary>
@@ -135,6 +178,7 @@ internal sealed class AnalogStage
     public void Set(Supply supply, int step)
     {
         Assert.InRange(step, 0, Steps - 1);
+        _first[(int)supply] = FirstPole(supply);
         _from[(int)supply] = TrueVolts(supply);
         _since[(int)supply] = Now?.Invoke() ?? 0;
         Step[(int)supply] = step;
@@ -150,10 +194,10 @@ internal sealed class AnalogStage
             return 0;
         }
 
-        // the divider's output (/6) on a 12-bit ADC against 3.3 V, then times 6 again
+        // the divider's output (/6) on the ADC (12 bits against 3.3 V), then times 6 again
         var atPin = TrueVolts(supply) * SenseFactor / 6;
-        var reading = Math.Min(4095, (int)Math.Round(atPin / 3.3 * 4096));
-        return (int)Math.Round(reading * 3300.0 / 4096 * 6);
+        var reading = Math.Min(SenseCounts - 1, (int)Math.Round(atPin / SenseFullScaleVolts * SenseCounts));
+        return (int)Math.Round(reading * SenseFullScaleVolts * 1000 / SenseCounts * 6);
     }
 }
 
@@ -229,6 +273,14 @@ internal sealed class BoardState
 
     /// <summary>How long the board's BoostSwitch(true) waits for the +15 V to come up (0: at once).</summary>
     public int BoostStartMicroseconds { get; set; }
+
+    /// <summary>Which board 'I' says (IBoard.HardwareMinor): 1 the classic ESP32, 2 the RP2040 Pico, 3 the RP2350-Zero.</summary>
+    public int HardwareMinor { get; set; } = 1;
+
+    /// <summary>The stages' output at the top step, as the board's design says (the ESP32's: 3.3 V times 2 and 3.94).</summary>
+    public int VddFullScaleMillivolts { get; set; } = 6600;
+
+    public int VppFullScaleMillivolts { get; set; } = 13006;
 }
 
 /// <summary>
@@ -283,7 +335,7 @@ internal sealed class TargetLines
 
 internal readonly struct FakeBoard(BoardState state) : IBoard
 {
-    public int HardwareMinor => 1;
+    public int HardwareMinor => state.HardwareMinor;
 
     public void SetLeds(int mask) => state.Leds = mask;
 
@@ -293,8 +345,8 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
 
     public int ControlSteps => state.Analog.Steps;
 
-    // the design's numbers, as the ESP32 board gives them: 3.3 V times the stage's gain
-    public int FullScaleMillivolts(Supply supply) => supply == Supply.Vdd ? 6600 : 13006;
+    // the design's numbers, as the board gives them (the ESP32's by default: 3.3 V times the stage's gain)
+    public int FullScaleMillivolts(Supply supply) => supply == Supply.Vdd ? state.VddFullScaleMillivolts : state.VppFullScaleMillivolts;
 
     public int LimitMillivolts(Supply supply) => supply == Supply.Vdd ? 6000 : 11000;
 
@@ -330,7 +382,20 @@ internal readonly struct FakeBoard(BoardState state) : IBoard
 
     public int LineWriteMicroseconds => state.LineWriteMicroseconds;
 
-    public void DelayMicroseconds(int microseconds) => state.Nanoseconds += microseconds * 1000L;
+    public void DelayMicroseconds(int microseconds)
+    {
+        if (!state.Analog.TrackDelays)
+        {
+            state.Nanoseconds += microseconds * 1000L;
+            return;
+        }
+
+        for (var left = microseconds; left > 0; left -= 100)
+        {
+            state.Nanoseconds += Math.Min(100, left) * 1000L;
+            state.Analog.Track();
+        }
+    }
 
     public void TargetLinesIdle()
     {
@@ -588,10 +653,11 @@ internal sealed class Session
     private FakeLink _link;
     private FakeBoard _board;
 
-    public Session(Action<AnalogStage>? analog = null, IFakeIc? ic = null)
+    public Session(Action<AnalogStage>? analog = null, IFakeIc? ic = null, Action<BoardState>? board = null)
     {
         Board.Analog.Now = () => Board.Nanoseconds;
         analog?.Invoke(Board.Analog);
+        board?.Invoke(Board);
         if (ic is not null)
         {
             Board.Lines.Ic = ic;
