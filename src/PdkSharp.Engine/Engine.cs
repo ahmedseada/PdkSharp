@@ -229,7 +229,7 @@ public static class Engine
 
         try
         {
-            board.BoostSwitch(false);
+            Supplies.BoostOff(ref board);
         }
         catch (Exception)
         {

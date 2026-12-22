@@ -97,6 +97,18 @@ public static class Supplies
     }
 
     /// <summary>
+    /// The +15 V off on its own, whatever the supplies' state (<see cref="Engine.SafeState"/>'s step after <see cref="Off"/>,
+    /// for when Off failed before it got there): the engine first forgets it was on, so that the next step above 0
+    /// switches it on again, then the board switches it off.
+    /// </summary>
+    public static void BoostOff<TBoard>(ref TBoard board)
+        where TBoard : struct, IBoard
+    {
+        _boostOn = false;
+        board.BoostSwitch(false);
+    }
+
+    /// <summary>
     /// Sets <paramref name="supply"/> to <paramref name="millivolts"/> (0: off) as the remarks say, and waits until it has
     /// settled. False when the request is above the board's limit or cannot be met; the supply is then left where the
     /// regulation stopped, and the caller switches everything off.
