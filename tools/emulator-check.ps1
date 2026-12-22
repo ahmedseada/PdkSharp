@@ -45,7 +45,13 @@
 # erased ('E', 2 pulses of 5 ms at VDD 3 V, VPP 9 V), blank-checked ('Z', 2031 words read), 8 words written ('S', 'W': 6 of
 # them, the 2 blank ones skipped, at VDD 5.8 V, VPP 8.5 V, pulses of about 16.5 us), verified ('V'), read back ('R', 'G');
 # a PMS150C (OTP1_2) blank-checked (its id session first: 1014 words read), 4 words written at VDD 5.8 V, VPP 10.5 V
-# (pulses of about 31 us), read back; then the same PMS150C again, whose blank check now fails.
+# (pulses of about 31 us), read back; then the same PMS150C again, whose blank check now fails. A PMS150G (OTP1_2, id 0x639,
+# its words scrambled in the chip; ChipSharp's client writes it, easypdkprog 1.3 cannot): blank-checked, 4 words written
+# at VDD 6.5 V and VPP 6.5 V (PdkSharp 0.8 lets this chip alone go above 6.0 V, up to 6.6 V), read back as the chip keeps
+# them (what was sent: the socket moves the bits on its lines), the socket's file holding the program's words (the bits
+# moved back: 0 and 11, 2 and 6, 4 and 9 swapped in words 0-31); then a fresh PMS150G: the firmware refuses a write at
+# VDD 6.7 V (0xFFFD) with no write frame sent, and a write at 6.0 V goes out but the chip takes nothing below its write's
+# 6.6 V (the socket says "not written"), so it reads back blank.
 $ErrorActionPreference = "Stop"
 $repo = Split-Path $PSScriptRoot -Parent
 $chipsim = Join-Path $repo ".tools\chipsim\chipsim.exe"
@@ -274,6 +280,7 @@ $chips = [ordered]@{
     pfs172 = 0x653, 0xF0, @('PFS172 programming mode \(VPP ', 'PFS172 command 0x6 at VDD .*; answered 0x0ca6$')
     pfs122 = 0x653, 0xF0, @('PFS122 programming mode \(VPP ', 'PFS122 command 0x6 at VDD .*; answered 0x0ca6$')
     pms150c = 0x28580, 0x12, @('PMS150C programming mode \(VPP ', 'PMS150C write command at VDD ')
+    pms150g = 0x18E40, 0x12, @('PMS150G programming mode \(VPP ', 'PMS150G write command at VDD ')
     pms154c = 0xE060, 0x12, @('PMS154C programming mode \(VPP ', 'PMS154C write command at VDD ')
     pms171b = 0xD360, 0x22, @('PMS171B key 0xa5a5a5a7 at VDD .*: not its own, ignored until VDD goes$', 'PMS171B programming mode \(VPP ', 'PMS171B write command at VDD ')
     pms152 = 0xA270, 0x22, @('PMS152 key 0xa5a5a5a7 at VDD .*: not its own, ignored until VDD goes$', 'PMS152 programming mode \(VPP ', 'PMS152 write command at VDD ')
@@ -394,3 +401,51 @@ if ($again.Count -ne 1 -or ($again[0].Type -eq 'A' -and $again[0].Payload -eq '1
 }
 Write-Host "OK: the socket's flows: a PFS154 erased, blank, 6 of 8 words written, verified and read back; a PMS150C blank, written,"
 Write-Host "    read back, and not blank the next time ($($again[0].Type)[$($again[0].Payload)])"
+
+# a PMS150G (OTP1_2, id 0x639): blank check, 4 words written at VDD 6.5 V, VPP 6.5 V, read back as the chip keeps them
+$pms150g = Join-Path $out "socket-pms150g.bin"
+Remove-Item $pms150g -ErrorAction SilentlyContinue
+$programWords = @(0x0070, 0x1234, 0x0aaa, 0x0555)
+$sent = Words $programWords
+$answers, $socket = Flow 'pms150g' 'pms150g' $pms150g 2000 @(
+    , @(200, (BlankFrame 0x639 0x12 @(2500, 5500) @(2000, 2000) 12 13 1024 0x3F5 0x400))
+    , @(700, (SetFrame $sent))
+    , @(750, (WriteFrame 0x639 0x12 @(3500, 6500) @(6500, 6500) 0 12 13 4 2 1 8))
+    , @(1300, (ReadFrame 0x639 0x12 @(2500, 5500) @(2000, 2000) 0 12 13 4))
+    , @(1600, (GetFrame 8)))
+Answers $answers @('A[39 06]', 'A[]', 'A[39 06]', 'A[39 06]', "A[$(& $hex $sent)]") "the PMS150G's flows"
+foreach ($pattern in '^PMS150G read 1013 words, 0x000 to 0x3f4, at VDD ',
+    '^PMS150G wrote 2 blocks, 4 words from 0x000 to 0x003, at VDD 6\.[45]\d V, VPP 6\.[45]\d V',
+    '^PMS150G read 4 words, 0x000 to 0x003, at VDD ') {
+    if (-not ($socket | Where-Object { $_ -match $pattern })) { $socket | ForEach-Object { Write-Host "  $_" }; throw "no socket line '$pattern' in the PMS150G's flows" }
+}
+# the socket's file: the program's words, the chip's bits moved back (0 and 11, 2 and 6, 4 and 9 swapped in words 0-31)
+function Unscrambled([int]$word) {
+    $out = $word
+    foreach ($pair in @(0, 11), @(2, 6), @(4, 9)) {
+        $a = ($word -shr $pair[0]) -band 1; $b = ($word -shr $pair[1]) -band 1
+        $out = ($out -band -bnot ((1 -shl $pair[0]) -bor (1 -shl $pair[1]))) -bor ($a -shl $pair[1]) -bor ($b -shl $pair[0])
+    }
+    $out
+}
+$kept = [IO.File]::ReadAllBytes($pms150g)
+$logical = @(0..3 | ForEach-Object { [BitConverter]::ToUInt16($kept, 2 * $_) })
+$expectedLogical = @($programWords | ForEach-Object { Unscrambled $_ })
+if (($logical -join ',') -ne ($expectedLogical -join ',')) { throw "the PMS150G's file holds $($logical -join ', '), not the program's words $($expectedLogical -join ', ')" }
+
+# a fresh PMS150G: VDD 6.7 V refused by the firmware (no write frame), 6.0 V sent but not taken by the chip (below 6.6 V)
+$pms150gLow = Join-Path $out "socket-pms150g-low.bin"
+Remove-Item $pms150gLow -ErrorAction SilentlyContinue
+$answers, $socket = Flow 'pms150g-low' 'pms150g' $pms150gLow 1800 @(
+    , @(200, (SetFrame $sent))
+    , @(250, (WriteFrame 0x639 0x12 @(3500, 6500) @(6700, 6500) 0 12 13 4 2 1 8))
+    , @(500, (WriteFrame 0x639 0x12 @(3500, 6500) @(6000, 6500) 0 12 13 4 2 1 8))
+    , @(1100, (ReadFrame 0x639 0x12 @(2500, 5500) @(2000, 2000) 0 12 13 4))
+    , @(1400, (GetFrame 8)))
+Answers $answers @('A[]', 'A[FD FF]', 'A[39 06]', 'A[39 06]', 'A[FF 1F FF 1F FF 1F FF 1F]') "the PMS150G at 6.7 V and 6.0 V"
+if (-not ($socket | Where-Object { $_ -match '^PMS150G write of 0x000 to 0x001 at VDD [56]\.\d\d V, VPP 6\.[45]\d V, not its 6\.60 V and 6\.50 V: not written$' })) {
+    $socket | ForEach-Object { Write-Host "  $_" }; throw "the socket did not refuse the PMS150G's write at 6.0 V"
+}
+if (@($socket | Where-Object { $_ -match '^PMS150G wrote ' }).Count -ne 0) { throw "the PMS150G took a write below its 6.6 V" }
+Write-Host "OK: a PMS150G blank, 4 words written at VDD 6.5 V, read back as the chip keeps them, its file the program's words;"
+Write-Host "    refused at 6.7 V by the firmware, not taken at 6.0 V by the chip"
