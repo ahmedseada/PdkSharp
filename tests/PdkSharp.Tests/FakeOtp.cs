@@ -16,8 +16,9 @@ namespace PdkSharp.Tests;
 /// address), again.</item>
 /// <item>Write: frames of 2 x 13 data bits and 12 address bits on PA4 (the first frame's address bits clock its 12-bit id
 /// out on PA6), one clock, then a clock held high 300 us or more while PA4 toggles 6 times or more: that executes the
-/// write, at VPP 9.5 V and VDD 5 V or more; one more clock; the next frame. A frame left before the held clock, a
-/// short clock in its place, or low voltages write nothing.</item>
+/// write, at VPP 9.5 V and VDD 5 V or more (<see cref="WriteVppAtLeast"/>, <see cref="WriteVddAtLeast"/>: a PMS150G's
+/// write is at VPP 6.5 V and VDD 6.5 V); one more clock; the next frame. A frame left before the held clock, a short
+/// clock in its place, or low voltages write nothing.</item>
 /// </list>
 /// <paramref name="kind"/> is easypdkprog's type: 0x12 OTP1_2 (the PMS150C, the PMS154C), 0x22 OTP2_2 (the PMS171B, the
 /// PMS152) or 0x21 OTP2_1 (the PMS133): OTP2_x's key is 0x5A5A5A5 then the command (fpdk.c), and an OTP2_1 frame has 1
@@ -65,6 +66,18 @@ internal sealed class FakeOtp(int id = 0xA16, int words = 0x400, int dataBits = 
     /// <summary>Frames that reached a held clock but did not execute (short, few toggles, low voltages).</summary>
     public List<string> Problems { get; } = [];
 
+    /// <summary>The least VPP a write executes at: 9.5 V (the PMS150C's 10.5 V write, less a margin); 6.0 V for a PMS150G.</summary>
+    public double WriteVppAtLeast { get; init; } = 9.5;
+
+    /// <summary>The least VDD a write executes at: 5.0 V (the PMS150C's 5.8 V write, less a margin); 6.0 V for a PMS150G.</summary>
+    public double WriteVddAtLeast { get; init; } = 5.0;
+
+    /// <summary>PA4's changes while a write frame's clock is held high: the write pulses, whether or not they executed.</summary>
+    public int WritePulses { get; private set; }
+
+    /// <summary>The highest VDD seen while a write frame's clock was held high (0 when none was).</summary>
+    public double HighestWriteVdd { get; private set; }
+
     public bool Drives { get; private set; }
 
     public bool Data { get; private set; }
@@ -108,6 +121,8 @@ internal sealed class FakeOtp(int id = 0xA16, int words = 0x400, int dataBits = 
         if (_phase == Phase.WriteFrame && _count == FrameBits + 2)
         {
             _toggles++;   // during the held clock
+            WritePulses++;
+            HighestWriteVdd = Math.Max(HighestWriteVdd, Vdd);
         }
     }
 
@@ -207,7 +222,7 @@ internal sealed class FakeOtp(int id = 0xA16, int words = 0x400, int dataBits = 
             return;   // a frame left without its write (the id check's, the probe's)
         }
 
-        if (Vpp < 9.5 || Vdd < 5.0)
+        if (Vpp < WriteVppAtLeast || Vdd < WriteVddAtLeast)
         {
             Problems.Add($"a write at VDD {Vdd:0.00} V, VPP {Vpp:0.00} V");
             return;

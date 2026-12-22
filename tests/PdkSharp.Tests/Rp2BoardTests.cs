@@ -40,8 +40,8 @@ public sealed class Rp2BoardTests
     }
 
     [Theory]
-    [InlineData(2, "FREE-PDK EASY PROG - HW:9.2 SW:0.7 PROTO:1.3\n")]   // the RP2040 Pico
-    [InlineData(3, "FREE-PDK EASY PROG - HW:9.3 SW:0.7 PROTO:1.3\n")]   // the RP2350-Zero
+    [InlineData(2, "FREE-PDK EASY PROG - HW:9.2 SW:0.8 PROTO:1.3\n")]   // the RP2040 Pico
+    [InlineData(3, "FREE-PDK EASY PROG - HW:9.3 SW:0.8 PROTO:1.3\n")]   // the RP2350-Zero
     public void I_answers_each_RP2_boards_hardware_number(int minor, string version)
     {
         var session = new Session(board: board => board.HardwareMinor = minor);

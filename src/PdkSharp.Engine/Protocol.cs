@@ -111,9 +111,12 @@ public static class Protocol
     /// </summary>
     public const int HardwareMajor = 9;
 
-    /// <summary>This firmware's version: 0.n at step n (0.7: steps 1-6 and the second host, the RP2040 Pico and the RP2350-Zero).</summary>
+    /// <summary>
+    /// This firmware's version: 0.n at step n (0.7: steps 1-6 and the second host, the RP2040 Pico and the RP2350-Zero; 0.8:
+    /// the PMS150G's write VDD, up to 6.6 V for that chip alone).
+    /// </summary>
     public const int SoftwareMajor = 0;
-    public const int SoftwareMinor = 7;
+    public const int SoftwareMinor = 8;
 
     /// <summary>The IC buffer's size in bytes: 0x1000 words of 16 bits, as the Easy PDK's.</summary>
     public const int BufferBytes = 0x2000;

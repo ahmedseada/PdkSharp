@@ -104,7 +104,7 @@ $linkArguments = @('--input', '6=low@350ms') +
 $arguments = $senses + $linkArguments + (Sent 'O\x08\x00\x00\x00\x00\xe0\x2e\x00\x00@650ms') + (Sent 'P\x00@700ms')
 Run $file $log 1200 $arguments
 $frames = Frames ([IO.File]::ReadAllBytes($file))
-$version = "FREE-PDK EASY PROG - HW:9.$minor SW:0.7 PROTO:1.3`n"
+$version = "FREE-PDK EASY PROG - HW:9.$minor SW:0.8 PROTO:1.3`n"
 foreach ($n in 0, 3) {
     $text = [Text.Encoding]::ASCII.GetString((Frame $frames $n 'A' $version.Length))
     if ($text -ne $version) { throw "frame $n is '$text', not the version" }
@@ -158,6 +158,7 @@ $chips = [ordered]@{
     pfs172 = 0x653, 0xF0, @('PFS172 programming mode \(VPP ', 'PFS172 command 0x6 at VDD .*; answered 0x0ca6$')
     pfs122 = 0x653, 0xF0, @('PFS122 programming mode \(VPP ', 'PFS122 command 0x6 at VDD .*; answered 0x0ca6$')
     pms150c = 0x28580, 0x12, @('PMS150C programming mode \(VPP ', 'PMS150C write command at VDD ')
+    pms150g = 0x18E40, 0x12, @('PMS150G programming mode \(VPP ', 'PMS150G write command at VDD ')
     pms154c = 0xE060, 0x12, @('PMS154C programming mode \(VPP ', 'PMS154C write command at VDD ')
     pms171b = 0xD360, 0x22, @('PMS171B key 0xa5a5a5a7 at VDD .*: not its own, ignored until VDD goes$', 'PMS171B programming mode \(VPP ', 'PMS171B write command at VDD ')
     pms152 = 0xA270, 0x22, @('PMS152 key 0xa5a5a5a7 at VDD .*: not its own, ignored until VDD goes$', 'PMS152 programming mode \(VPP ', 'PMS152 write command at VDD ')

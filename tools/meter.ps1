@@ -70,20 +70,24 @@ function Watch-Voltages($io, [double]$vdd, [double]$vpp) {
 }
 
 if ($SelfTest) {
-    $version = [Text.Encoding]::ASCII.GetBytes("FREE-PDK EASY PROG - HW:9.1 SW:0.6 PROTO:1.3`n")
+    $version = [Text.Encoding]::ASCII.GetBytes("FREE-PDK EASY PROG - HW:9.1 SW:0.8 PROTO:1.3`n")
     $u = [BitConverter]::GetBytes([uint32]3300) + [BitConverter]::GetBytes([uint32]4987) + [BitConverter]::GetBytes([uint32]3)
     $fake = New-FakeProgrammerPort ((New-ProgrammerAnswer 'A' $version) + (New-ProgrammerAnswer 'A') +
-        (New-ProgrammerAnswer 'A' ([byte[]]$u)) + (New-ProgrammerAnswer 'A') + (New-ProgrammerAnswer 'E'))
+        (New-ProgrammerAnswer 'A' ([byte[]]$u)) + (New-ProgrammerAnswer 'A') + (New-ProgrammerAnswer 'E') +
+        (New-ProgrammerAnswer 'A'))
     $null = Get-ProgrammerVersion $fake
     if (-not (Set-ProgrammerVoltages $fake 5.0 0)) { throw "O refused" }
     $readback = Get-ProgrammerVoltages $fake
     if (-not (Set-ProgrammerVoltages $fake 0 0)) { throw "O 0 0 refused" }
     if (Set-ProgrammerVoltages $fake 7.0 0) { throw "an 'E' answer was taken as success" }
+    # -Pms150g: the PMS150G's write voltages, 6500/6500 mV, with its id (0x639) as 'O''s third u32
+    if (-not (Set-ProgrammerVoltages $fake 6.5 6.5 0x639)) { throw "O 6500/6500 with the PMS150G's id refused" }
     $sent = ($fake.Written | ForEach-Object { $_.ToString("X2") }) -join " "
-    $expected = "49 00 4F 08 88 13 00 00 00 00 00 00 55 00 4F 08 00 00 00 00 00 00 00 00 4F 08 58 1B 00 00 00 00 00 00"
+    $expected = "49 00 4F 08 88 13 00 00 00 00 00 00 55 00 4F 08 00 00 00 00 00 00 00 00 4F 08 58 1B 00 00 00 00 00 00 " +
+        "4F 0C 64 19 00 00 64 19 00 00 39 06 00 00"
     if ($sent -ne $expected) { throw "sent $sent" }
     if ($readback.Reference -ne 3.3 -or $readback.Vdd -ne 4.987 -or $readback.Vpp -ne 0.003) { throw "U read as $readback" }
-    Write-Host "self-test OK: 'O' 5000/0 mV, 'U' read as 3.300/4.987/0.003 V, 'O' 0/0, an 'E' answer taken as a refusal"
+    Write-Host "self-test OK: 'O' 5000/0 mV, 'U' read as 3.300/4.987/0.003 V, 'O' 0/0, an 'E' answer taken as a refusal, 'O' 6500/6500 mV with the PMS150G's id"
     Write-Host ("  as shown: " + (Format-Readback @(5.0, 0) $readback))
     return
 }

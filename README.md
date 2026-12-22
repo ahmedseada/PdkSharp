@@ -280,9 +280,9 @@ sends to PA0 at 3.3 V: a program reading it at VDD 5 V has the same 0.7 x VDD qu
 times the 'U' on SysTick, with the interrupts off for that character.
 
 ### Versions ('I')
-`FREE-PDK EASY PROG - HW:9.1 SW:0.7 PROTO:1.3`. easypdkprog accepts a programmer only with **PROTO 1.3** exactly; HW
+`FREE-PDK EASY PROG - HW:9.1 SW:0.8 PROTO:1.3`. easypdkprog accepts a programmer only with **PROTO 1.3** exactly; HW
 and SW it only prints. **HW 9.n** marks this repository's programmers, far from the Easy PDK boards' 1.x, with n the
-board (1 = the classic ESP32, 2 = the RP2040 Pico, 3 = the RP2350-Zero); **SW 0.n** is this firmware at step n (0.7 now: the second host), going up with the steps.
+board (1 = the classic ESP32, 2 = the RP2040 Pico, 3 = the RP2350-Zero); **SW 0.n** is this firmware at step n (0.8 now: the PMS150G's write VDD), going up with the steps.
 
 ### Talking to easypdkprog
 - easypdkprog opens the port at 115200, raises DTR, empties its input and sends 'I', then waits **50 ms** for the
@@ -355,6 +355,8 @@ on, VPP then VDD up, VDD then VPP off, +15 V off; 320 clocks on PA3 and 29 on PA
 gates of exactly 1 pass), 'C' bandgap, run mode at 9600, 57600 and 115200 baud, 'Q' VDD then the +15 V off. The
 ADS1115 builds: only a missing ADS1115 (the simulators have none yet): 'U' 0 / 0 and every supply refused.
 
+
+The ESP32 check probes a simulated PMS150G (0x18e40), writes 4 words at VDD 6.5 V and reads them back as the chip keeps them; a write at 6.7 V is refused by the firmware and one at 6.0 V is not taken by the chip; the RP2 checks probe it too.
 ## The classic ESP32 board (ESP32-DevKitC and its 30/38-pin clones, ChipSharp target `esp32-devkitc`)
 
 ### Step 1 wiring
@@ -536,7 +538,7 @@ or copy the .uf2 to the RPI-RP2 / RP2350 drive. A USB build that is already runn
 1. Build step 2's analog stage with the RC filters above (and the switch on GPIO7 if wanted), nothing in the socket;
    meter the +15 V source (14.5-15.5 V) before anything is connected to the board.
 2. Build and flash; all LEDs flash for 100 ms at start.
-3. `easypdkprog -p COMx -v probe`: `Hardware:9.2 Firmware:0.7 Protocol:1.3`, then "Nothing found."; then
+3. `easypdkprog -p COMx -v probe`: `Hardware:9.2 Firmware:0.8 Protocol:1.3`, then "Nothing found."; then
    `easypdkprog -v probe` without `-p` must find the board; then `tools\link-test.ps1 -Port COMx`.
 4. Step 2's meter checks, items 1-7, with `tools\meter.ps1 -Port COMx`: the readback within 15 mV below each target and
    the meter within 3 %, VPP's ripple on the meter's AC range under 10 mV, the limits refused, the 5 s quiet
@@ -556,7 +558,7 @@ wrong).
 1. Build as above, then flash: `.tools\chipsharp\chipsharp.exe flash src\PdkSharp.Esp32\bin\Release\net10.0\PdkSharp.Esp32.dll -t esp32-devkitc --port COM6`
    (your board's port). With LEDs wired, all three flash for 100 ms when it starts.
 2. Install easypdkprog: `.tools\chipsharp\chipsharp.exe setup -t pfs154-bare`.
-3. With the port: `easypdkprog -p COM6 -v probe`. Expected: `FREE-PDK EASY PROG - Hardware:9.1 Firmware:0.7 Protocol:1.3`,
+3. With the port: `easypdkprog -p COM6 -v probe`. Expected: `FREE-PDK EASY PROG - Hardware:9.1 Firmware:0.8 Protocol:1.3`,
    then `Probing IC... Nothing found.` (an empty socket). Watch the LEDs: if they flash as easypdkprog starts,
    opening the port reset the board (report it; easypdkprog then says it found no programmer).
 4. Without the port: `easypdkprog -v probe`. Expected: `Searching programmer... found: COM6` and the same lines. (The
