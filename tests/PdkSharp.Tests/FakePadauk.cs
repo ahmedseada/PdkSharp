@@ -25,6 +25,11 @@ internal interface IFakeIc
     void Falling(long nanoseconds);
 
     void Pa4Changed(bool level, long nanoseconds);
+
+    /// <summary>PA0 changed while the programmer drives it (an OTP3_1 IC's second clock); most ICs ignore it.</summary>
+    void Pa0Changed(TargetLines lines, bool level, long nanoseconds)
+    {
+    }
 }
 
 /// <summary>
@@ -43,8 +48,15 @@ internal interface IFakeIc
 /// </list>
 /// It drives the data line from the rising edge of the first bit it sends to the falling edge of its last one; the board
 /// records a contention when the programmer drives the line then.
+/// <para>
+/// <paramref name="kind"/> 2 is a FLASH_2 IC (the PFS172, fpdk.c's FLASH_2 path): its commands are 0xC read, 7 write and 5
+/// erase; its answer is 17 clocks (4 it does not drive, a 1, the id); a write block is the 13 address bits first, then the
+/// 4 words, then per clock group one short clock, the long write clocks (VDD 5 V or more; VPP may be 0) and 4 short ones,
+/// after which the block is programmed; an erase clock wants VDD 5 V or more. The factory area is the last 32 words but
+/// 16 (0x7E0-0x7EF of 2K, 0xBE0-0xBEF of the PFS173's 3K).
+/// </para>
 /// </summary>
-internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits = 14, int addressBits = 13) : IFakeIc
+internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits = 14, int addressBits = 13, int kind = 1) : IFakeIc
 {
     private enum Phase { Off, Running, Key, Answer, ReadAddress, ReadData, ReadTurn, WriteBits, WritePulses, WriteLast, Erase, Ignoring }
 
@@ -57,13 +69,22 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
     private int _longPulses;   // erase: long clocks seen
     private bool _pulsesGood;  // write: every write clock long enough at write voltages
     private bool _lastBitHigh; // write: the clock of the block's last bit is still high (its falling is not a write clock)
+    private int _shortAfter;   // FLASH_2 write: the short clocks after the long ones
 
     public int Id { get; } = id;
 
     public int Blank { get; } = (1 << dataBits) - 1;
 
-    /// <summary>The flash, each word 14 bits; blank but its factory area (0x7E0-0x7EF: IHRC and bandgap values).</summary>
-    public ushort[] Memory { get; } = CreateMemory(words, dataBits);
+    /// <summary>1 for FLASH_1 (the PFS154, the PFS173), 2 for FLASH_2 (the PFS172).</summary>
+    public int Kind { get; } = kind;
+
+    /// <summary>The factory area's first word: 0x7E0 of 2K words, 0xBE0 of 3K (to <see cref="FactoryEnd"/>).</summary>
+    public int FactoryStart { get; } = words - 0x20;
+
+    public int FactoryEnd => FactoryStart + 0xF;
+
+    /// <summary>The flash, each word its bits; blank but its factory area (IHRC and bandgap values).</summary>
+    public ushort[] Memory { get; } = CreateMemory(words, dataBits, words - 0x20);
 
     public double Vdd { get; private set; }
 
@@ -103,9 +124,8 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
 
     public bool Data { get; private set; }
 
-    public static int FactoryStart => 0x7E0;
-
-    public static int FactoryEnd => 0x7EF;
+    // the answer's clocks: 16 (3 not driven, a 1, the id) on FLASH_1, 17 (4 not driven) on FLASH_2
+    private int AnswerBits => Kind == 2 ? 17 : 16;
 
     /// <summary>The supplies changed (the board's analog stage tells).</summary>
     public void Supplies(double vdd, double vpp)
@@ -173,24 +193,24 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
 
             case Phase.Answer:
                 _count++;
-                if (_count == 4)
+                if (_count == AnswerBits - 12)
                 {
                     Drive(true);
                 }
-                else if (_count >= 5 && _count <= 16)
+                else if (_count > AnswerBits - 12 && _count <= AnswerBits)
                 {
-                    Drive(((Id >> (16 - _count)) & 1) != 0);
+                    Drive(((Id >> (AnswerBits - _count)) & 1) != 0);
                 }
-                else if (_count == 17)
+                else if (_count == AnswerBits + 1)
                 {
                     // the turn-round clock: the command's phase starts after it
                     _count = 0;
                     _shift = UInt128.Zero;
-                    _phase = _command switch
+                    _phase = (Kind, _command) switch
                     {
-                        6 => Phase.ReadAddress,
-                        7 => Phase.WriteBits,
-                        3 => Phase.Erase,
+                        (1, 6) or (2, 0xC) => Phase.ReadAddress,
+                        (_, 7) => Phase.WriteBits,
+                        (1, 3) or (2, 5) => Phase.Erase,
                         _ => Phase.Ignoring,
                     };
                     _longPulses = 0;
@@ -227,6 +247,7 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
                 {
                     _phase = Phase.WritePulses;
                     _count = 0;
+                    _shortAfter = 0;
                     _pulsesGood = true;
                     _lastBitHigh = true;
                 }
@@ -251,7 +272,7 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
         var highMicroseconds = (nanoseconds - _risingAt) / 1000.0;
         switch (_phase)
         {
-            case Phase.Answer when _count == 16:
+            case Phase.Answer when _count == AnswerBits:
             case Phase.ReadData when _count == dataBits:
                 Drives = false;   // the last bit sent: the IC lets go of the line
                 if (_phase == Phase.ReadData)
@@ -263,6 +284,29 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
 
             case Phase.WritePulses when _lastBitHigh:
                 _lastBitHigh = false;
+                break;
+
+            case Phase.WritePulses when Kind == 2:
+                // FLASH_2: a short clock, the long write clocks, then 4 short ones that end the block
+                if (highMicroseconds >= 10)
+                {
+                    WritePulses.Add(highMicroseconds);
+                    if (Vdd < 5.0)
+                    {
+                        _pulsesGood = false;
+                        Problems.Add($"a write clock at VDD {Vdd:0.00} V");
+                    }
+
+                    _count++;
+                }
+                else if (_count > 0 && ++_shortAfter == 4)
+                {
+                    Program();
+                    _phase = Phase.WriteBits;
+                    _count = 0;
+                    _shift = UInt128.Zero;
+                }
+
                 break;
 
             case Phase.WritePulses:
@@ -290,9 +334,9 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
                 if (highMicroseconds >= 4000)
                 {
                     ErasePulses.Add(highMicroseconds);
-                    if (Vpp < 8.0)
+                    if (Kind == 1 ? Vpp < 8.0 : Vdd < 5.0)
                     {
-                        Problems.Add($"an erase clock at VPP {Vpp:0.00} V");
+                        Problems.Add($"an erase clock at VDD {Vdd:0.00} V, VPP {Vpp:0.00} V");
                     }
                     else if (++_longPulses == 2)
                     {
@@ -312,10 +356,13 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
         }
     }
 
-    // a written block: 4 words, then the address (the bits are in _shift, the first word highest)
+    // a written block: FLASH_1 4 words, then the address; FLASH_2 the address, then 4 words (the bits are in _shift, the
+    // first highest)
     private void Program()
     {
-        var address = (int)(_shift & (UInt128)((1u << addressBits) - 1));
+        var addressShift = Kind == 2 ? 4 * dataBits : 0;
+        var wordsShift = Kind == 2 ? 0 : addressBits;
+        var address = (int)((_shift >> addressShift) & (UInt128)((1u << addressBits) - 1));
         if (!_pulsesGood)
         {
             return;
@@ -329,7 +376,7 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
 
         for (var w = 0; w < 4; w++)
         {
-            var value = (int)((_shift >> (addressBits + (3 - w) * dataBits)) & (UInt128)(uint)Blank);
+            var value = (int)((_shift >> (wordsShift + (3 - w) * dataBits)) & (UInt128)(uint)Blank);
             if (address + w < Memory.Length)
             {
                 Memory[address + w] &= (ushort)value;
@@ -345,13 +392,13 @@ internal sealed class FakePadauk(int id = 0xAA1, int words = 0x800, int dataBits
         Data = level;
     }
 
-    private static ushort[] CreateMemory(int words, int dataBits)
+    private static ushort[] CreateMemory(int words, int dataBits, int factoryStart)
     {
         var memory = new ushort[words];
         Array.Fill(memory, (ushort)((1 << dataBits) - 1));
-        for (var a = FactoryStart; a <= FactoryEnd && a < words; a++)
+        for (var a = factoryStart; a <= factoryStart + 0xF && a < words; a++)
         {
-            memory[a] = (ushort)(0x0200 + a - FactoryStart);
+            memory[a] = (ushort)(0x0200 + a - factoryStart);
         }
 
         return memory;

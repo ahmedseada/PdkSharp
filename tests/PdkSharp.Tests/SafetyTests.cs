@@ -15,6 +15,9 @@ public sealed class SafetyTests
     private static void AssertSafe(Session session)
     {
         Assert.False(Supplies.On);
+        Assert.False(session.Board.BoostOn);   // the +15 V off too (Engine.SafeState switches it off on its own as well)
+        Assert.False(Supplies.BoostOn);
+        Assert.Equal("boost off", session.Board.Events[^1]);
         Assert.Equal([0, 0], session.Board.Analog.Step);
         Assert.True(session.Board.Lines.Idle, "a target line is still an output");
         Assert.False(session.Board.CounterOpen);
