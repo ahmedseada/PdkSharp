@@ -21,6 +21,8 @@
 # with the IC's 'U' pulses on PA7 (GPIO9: a 4800 Hz square wave, 9600 baud) found by Uart.DetectBaud, "hello\n" from
 # the IC (UART1), 'D' "hi\n" to it; 'Q': VDD's PWM and the +15 V switch off. Every time a supply goes on the switch
 # comes on 10 ms before it (Rp2Board.BoostSwitch), so the stimuli after a supply comes on leave room for it.
+# Then, as the ESP32's check: 'C' IHRC alone at a 2 MHz and an 8 MHz part clock (159 gates of exactly 1 pass each), and
+# run mode at 57600 and 115200 baud ('X', the IC's 'U', "hello\n" forwarded, 'Q').
 # With -Sense ads1115 there is no ADS1115 in the simulators (yet: a ChipSharp simulator device to come), so only what a
 # missing ADS1115 does is checked: its one transfer at start-up (I2C0, address 0x48) unanswered, the link's frames, 'U'
 # reading VDD and VPP as 0, and an 'O' of 2.0 V / 4.5 V refused: the +15 V on, VDD's PWM up, its first measurement
@@ -198,3 +200,48 @@ Write-Host "    refused with no PWM moved and the +15 V off; 'P': 5 tries, each 
 Write-Host "    +15 V off; 320 clocks on PA3 and 29 on PA0 (OTP3_1), nothing found."
 Write-Host "    'C' IHRC -> trim $trim at $clock Hz (159 gates of 1 pass each); 'C' bandgap -> 0x$($value.ToString('X2')) ($($steps.Count) gates);"
 Write-Host "    'X' -> 'Connected @9600 baud', 'hello' forwarded, 'hi' to UART1; 'Q' VDD off, then the +15 V."
+
+# ---- 'C' IHRC at a 2 MHz and an 8 MHz part clock (ChipSharp's PFS154 programs calibrate at 2 MHz, its -8mhz targets
+# and free-pdk's examples at 8 MHz: PA3 at 1.14 MHz, 625 ns for each gate to end in), the part's clock climbing from
+# 84 % to 100 % in 9 steps of 100 ms, as the ESP32's check; each of the 159 gates exactly 1 pass ----
+foreach ($clockAsked in 2000000, 8000000) {
+    $file3 = Join-Path $out "ihrc-$clockAsked.bin"
+    $log3 = Join-Path $out "ihrc-$clockAsked.log"
+    $arguments = @('--adc', '26=0.8320V', '--adc', '27=0V')
+    $hertz = [int]($clockAsked * 0.84)
+    foreach ($at in 300, 400, 500, 600, 700, 800, 900, 1000, 1100) { $arguments += @('--loop', "10,12=$hertz@$($at)ms"); $hertz += [int]($clockAsked * 0.02) }
+    $request = [Collections.Generic.List[byte]]::new()
+    foreach ($word in 1, 5000, $clockAsked, 7) { $request.AddRange([BitConverter]::GetBytes([uint32]$word)) }
+    $arguments += (Sent ('C\x10' + (($request | ForEach-Object { '\x' + $_.ToString('x2') }) -join '') + '@300ms'))
+    Run $file3 $log3 2900 $arguments
+    $frames = Frames ([IO.File]::ReadAllBytes($file3))
+    $answer = Frame $frames 0 'A' 8
+    if ($frames.Count -ne 1) { throw "more frames than expected: $(Show $frames)" }
+    $trim = U32 $answer 0; $clock = U32 $answer 4
+    if ($trim -lt 45 -or $trim -gt 95 -or [Math]::Abs([long]$clock - $clockAsked) -gt 1000) { throw "'C' IHRC at $clockAsked Hz answered $trim, $clock Hz" }
+    $passes = @(Get-Content $log3 | Where-Object { $_ -match "\] loop: GPIO12 high in " } | ForEach-Object { [int]($_ -replace '^.*high in (\d+) pass.*$', '$1') })
+    if ($passes.Count -ne 159 -or @($passes | Where-Object { $_ -ne 1 }).Count -ne 0) {
+        throw "the IHRC sweep at $clockAsked Hz: $($passes.Count) gates, passes $(($passes | Sort-Object -Unique) -join ', ')"
+    }
+    Write-Host "OK: 'C' IHRC at $($clockAsked / 1000000) MHz -> trim $trim at $clock Hz (159 gates of 1 pass each)"
+}
+
+# ---- run mode at 57600 and 115200 baud (ChipSharp's Padauk console at 2 and 8 MHz): 'X', the IC's 'U' pulses on PA7
+# for 1 ms (a square wave at half the speed), "hello\n" from the IC, 'Q'; the IC's bytes may come in several 'D' frames ----
+foreach ($baud in 57600, 115200) {
+    $file4 = Join-Path $out "run-$baud.bin"
+    $log4 = Join-Path $out "run-$baud.log"
+    Run $file4 $log4 400 (@('--adc', '26=0.8320V', '--adc', '27=0V') + (Sent 'X\x04\x88\x13\x00\x00@300ms') +
+        @('--wave', "9=$($baud / 2)@325ms", '--wave', '9=0@326ms', '--send', '1=hello\n@350ms') + (Sent 'Q\x00@380ms'))
+    $frames = Frames ([IO.File]::ReadAllBytes($file4))
+    [void](Frame $frames 0 'A' 0)
+    $connected = "Connected @$baud baud`n"
+    if ([Text.Encoding]::ASCII.GetString((Frame $frames 1 'D' $connected.Length)) -ne $connected) { throw "run mode at $baud baud: $(Show $frames)" }
+    $received = ""
+    $n = 2
+    while ($n -lt $frames.Count -and $frames[$n].Type -eq 'D') { $received += [Text.Encoding]::ASCII.GetString($frames[$n].Payload); $n++ }
+    if ($received -ne "hello`n") { throw "run mode at $baud baud forwarded '$received': $(Show $frames)" }
+    [void](Frame $frames $n 'A' 0)
+    if ($frames.Count -ne $n + 1) { throw "more frames than expected: $(Show $frames)" }
+    Write-Host "OK: run mode at $baud baud: 'X', 'Connected @$baud baud', 'hello' forwarded, 'Q'"
+}
