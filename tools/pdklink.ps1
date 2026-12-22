@@ -4,14 +4,17 @@
 # A frame out is [command][length][payload]; an answer in is [type][length low][length high][payload]; numbers are
 # little-endian, voltages millivolts.
 
-# Opens the programmer's serial port at 115200, DTR and RTS off, and waits 1.5 s in case opening it reset the board.
+# Opens the programmer's serial port at 115200, DTR on and RTS off (as easypdkprog opens it), and waits 1.5 s in case
+# opening it reset the board. DTR on: the Pico's and the RP2350-Zero's USB builds send only while a program on the PC
+# holds DTR or RTS on (ChipSharp's ConsolePort on a CDC serial port drops what it writes without), and DTR alone does
+# not reset an ESP32-DevKitC (its auto-reset needs RTS on and DTR off: the README's "Talking to easypdkprog").
 function Open-Programmer([string]$Port) {
     $serial = [IO.Ports.SerialPort]::new($Port, 115200, [IO.Ports.Parity]::None, 8, [IO.Ports.StopBits]::One)
-    $serial.DtrEnable = $false
+    $serial.DtrEnable = $true
     $serial.RtsEnable = $false
     $serial.ReadTimeout = 2000
     $serial.Open()
-    Write-Host "Opened $Port at 115200 (DTR and RTS off). Waiting 1.5 s in case that reset the board..."
+    Write-Host "Opened $Port at 115200 (DTR on, RTS off). Waiting 1.5 s in case that reset the board..."
     Start-Sleep -Milliseconds 1500
     $serial.DiscardInBuffer()
     return $serial

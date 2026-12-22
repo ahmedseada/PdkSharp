@@ -104,13 +104,13 @@ public static class Protocol
     /// <summary>
     /// The hardware number's major part for every programmer of this repository: 9, far from the Easy PDK boards'
     /// 1.x, so that easypdkprog's "Hardware:9.n" says which programmer answered; the board gives the minor part
-    /// (<see cref="IBoard.HardwareMinor"/>: 1 the classic ESP32).
+    /// (<see cref="IBoard.HardwareMinor"/>: 1 the classic ESP32, 2 the RP2040 Pico, 3 the RP2350-Zero).
     /// </summary>
     public const int HardwareMajor = 9;
 
-    /// <summary>This firmware's version: 0.n at step n (0.6: the link, the supplies, the flash and OTP ICs, calibration, run mode).</summary>
+    /// <summary>This firmware's version: 0.n at step n (0.7: steps 1-6 and the second host, the RP2040 Pico and the RP2350-Zero).</summary>
     public const int SoftwareMajor = 0;
-    public const int SoftwareMinor = 6;
+    public const int SoftwareMinor = 7;
 
     /// <summary>The IC buffer's size in bytes: 0x1000 words of 16 bits, as the Easy PDK's.</summary>
     public const int BufferBytes = 0x2000;

@@ -28,8 +28,9 @@ with an empty socket.
 | 5 | 'X'/'Q'/'D' run mode: the target's serial port to the PC | done (simulator) |
 | 6 | OTP chips (PMS150C) | done (simulator: the probe's sequences and the write pulses; no OTP chip model in chipsim) |
 | Cores | Every core by data (PDK13, PDK14, PDK15: [the chips](#the-chips-pdk13-pdk14-pdk15)); 'P' finds OTP3_1 chips too; the switch of the +15 V | done (simulator) |
+| 7 | The second host: the RP2040 Pico and the RP2350-Zero (PWM + RC, the chip's ADC or an ADS1115, USB or UART, the +15 V switch) | done (simulator: rp2040js and rp2350js, ChipSharp eec5e88) |
 
-Later boards: the RP2350-Zero and RP2040 Pico (USB, needs ChipSharp's `ConsolePort`), the ESP32-S3/C6/C5.
+Later boards: the ESP32-S3/C6/C5.
 
 ## Credits and licence
 
@@ -92,9 +93,11 @@ src/PdkSharp.Engine   the engine, the same on every board: frames, commands, the
                               and run mode (RunMode.cs). Plain C#, no reference to ChipSharp: the tests run it on the PC.
 src/PdkSharp.Esp32    the classic ESP32's firmware: its board layer (Pins.cs, Esp32Board.cs, UartLink.cs) and
                               Program.cs, the main loop. References the engine and ChipSharp.Hardware.
+src/PdkSharp.Rp2       the board layer the RP2040 and RP2350 share (Rp2Board.cs, Rp2Link.cs, Program.cs,
+                              Rp2Board.props); src/PdkSharp.Pico and src/PdkSharp.Rp2350Zero: each board's Pins.cs and project
 tests/PdkSharp.Tests  the engine on the PC with a fake link, a fake board (its analog stage modelled) and a
                               fake PFS154 in the socket (xUnit)
-tools/                        setup-chipsharp.ps1, build.ps1, emulator-check.ps1, link-test.ps1, meter.ps1,
+tools/                        setup-chipsharp.ps1, build.ps1, emulator-check.ps1, emulator-check-rp2.ps1, link-test.ps1, meter.ps1,
                               bench.ps1 (the bit sequences timed on the ESP32 in ChipSharp's simulator)
 ```
 
@@ -121,9 +124,9 @@ tools/                        setup-chipsharp.ps1, build.ps1, emulator-check.ps1
   and 11.0 V), or one not reached that way, switches both supplies off and answers 'E'. A request above the limit is
   refused, never clamped to it: the PMS150G's 7.0 V VDD (only in free-pdk's unreleased protocol 1.5) is refused too.
 - **The +15 V switch** (`IBoard.BoostSwitch`): the op-amp stages' +15 V is on only while a supply is. The engine
-  switches it on before either supply's control leaves step 0 (the board waits until it is up: 10 ms on the ESP32),
+  switches it on before either supply's control leaves step 0 (the board waits until it is up: 10 ms on the ESP32 and the RP2s),
   and off once both are back at 0: every time the supplies go off (leaving programming mode, 'Q', a failure, the 5 s
-  quiet switch-off), after VDD and VPP. A refused request never switches it on. On the ESP32 it is GPIO27 (the circuit
+  quiet switch-off), after VDD and VPP. A refused request never switches it on. On the ESP32 it is GPIO27, on the RP2s GPIO7 (the circuit
   in step 2's wiring); a board without a switch does nothing there.
 - The supplies are off at start (`Engine.Start`), after any failure, and when the PC has sent nothing for 5 s (the Easy
   PDK keeps an 'O''s voltages after its port closes; a board behind a UART bridge cannot see the close). All LEDs are
@@ -148,6 +151,12 @@ Not covered: a hang (ChipSharp stops the watchdogs) and the ESP32's double and k
 fatal stop: then the DACs and the switch keep driving, and the 220k pull-downs cannot pull against them (they hold the
 op-amps' inputs at 0 V only while the DACs are off: at power-up and reset). The LEDs are lit while a supply is on: if
 they stay lit and the programmer no longer answers, unplug the 15 V source, then the board.
+
+**The Pico and the RP2350-Zero**: the same three layers. try/catch works, as both chips have a heap. ChipSharp's
+failure stop and fault handlers drive every PWM output low, so both RC filters discharge through their GPIO and the
++15 V switch (GPIO7) goes off. At reset every pin is an input: the 220k pull-downs hold the stages' inputs at 0 V and
+the switch's 10k holds the +15 V off. Not covered: a hang (no watchdog API), where the PWM keeps its duty. The LEDs
+are lit while a supply is on: unplug the 15 V source, then the board.
 
 ### Programming flash ICs (step 3)
 `Padauk.cs` follows free-pdk's fpdk.c: enter with the command's entry pair (VPP, 100 us, VDD, 500 us: the IC resets into
@@ -221,12 +230,13 @@ the ESP32 UART's own speed detection and runs the UART at its speed (the standar
 easypdkprog) stops it: `Uart.Close`, the pins released, VDD off. (Before ChipSharp ebb9d67 the board timed the 'U''s
 low pulses with `Pin.PulseIn`, which on the ESP32 read 8.7 us pulses as 8: 115200 baud came out as 125000.) The ESP32
 sends to PA0 at 3.3 V: a program reading it at VDD 5 V has the same 0.7 x VDD question as PA4 above; `easypdkprog -r
-3.3 start` avoids it.
+3.3 start` avoids it. On the Pico and the RP2350-Zero: UART1 (GPIO9 RX from PA7, GPIO8 TX to PA0); `Uart.DetectBaud`
+times the 'U' on SysTick, with the interrupts off for that character.
 
 ### Versions ('I')
-`FREE-PDK EASY PROG - HW:9.1 SW:0.6 PROTO:1.3`. easypdkprog accepts a programmer only with **PROTO 1.3** exactly; HW
+`FREE-PDK EASY PROG - HW:9.1 SW:0.7 PROTO:1.3`. easypdkprog accepts a programmer only with **PROTO 1.3** exactly; HW
 and SW it only prints. **HW 9.n** marks this repository's programmers, far from the Easy PDK boards' 1.x, with n the
-board (1 = the classic ESP32; the next boards 2, 3, ...); **SW 0.n** is this firmware at step n (0.6 now), going up with the steps.
+board (1 = the classic ESP32, 2 = the RP2040 Pico, 3 = the RP2350-Zero); **SW 0.n** is this firmware at step n (0.7 now: the second host), going up with the steps.
 
 ### Talking to easypdkprog
 - easypdkprog opens the port at 115200, raises DTR, empties its input and sends 'I', then waits **50 ms** for the
@@ -237,6 +247,9 @@ board (1 = the classic ESP32; the next boards 2, 3, ...); **SW 0.n** is this fir
 - DTR coming on does not reset an ESP32-DevKitC: its auto-reset circuit resets the chip only while RTS is on and DTR
   off. Whether a given PC leaves RTS on when easypdkprog opens the port is what the board check below finds out: the
   LEDs flash for 100 ms whenever the firmware starts.
+- The RP2s' USB builds answer only while a program on the PC holds the port open with DTR or RTS on (ChipSharp's
+  ConsolePort on a CDC serial port): easypdkprog raises DTR, and tools\meter.ps1 and tools\link-test.ps1 do too.
+  Opening the port never resets an RP2.
 - 'P' tries a flash IC, then OTP1_2, OTP2_2, OTP2_1 and OTP3_1, as the Easy PDK does. An OTP3_1 IC's 'R', 'Z', 'W',
   'V' answer 0xFFFF ("FPDK_ERROR: unknown"), as does an OTP IC's 'E'; a failed 'C' or
   'X' an error frame ("Calibration failed", "Could not start IC"); 'D' gets no answer, as on the Easy PDK.
@@ -251,6 +264,8 @@ powershell -ExecutionPolicy Bypass -File tools\setup-chipsharp.ps1     # chipsha
 dotnet test tests\PdkSharp.Tests                               # the engine on the PC
 powershell -ExecutionPolicy Bypass -File tools\build.ps1               # the ESP32 firmware
 powershell -ExecutionPolicy Bypass -File tools\emulator-check.ps1      # the firmware in chipsim esp32, byte for byte
+powershell -ExecutionPolicy Bypass -File tools\build.ps1 -Board pico                # or -Board rp2350-zero; -Link uart; -Sense ads1115
+powershell -ExecutionPolicy Bypass -File tools\emulator-check-rp2.ps1 -Board pico   # rp2040js / rp2350js, the same options
 ```
 
 `setup-chipsharp.ps1` installs the tool into `.tools\chipsharp` (a local .NET tool, not the global one) and records the
@@ -282,6 +297,14 @@ edges on GPIO18 (OTP3_1's key: 59) and 29 on GPIO22 (PA0, its id's clock), and e
 on 10 ms before VPP's DAC moves and off after VDD's and VPP's DACs are at 0; the refused 'O' never switches it on.
 The check's stimuli after a supply comes on (PA0 low for the bandgap, the IC's 'U' in run mode) are 10 ms later than
 before, for the +15 V's start. `tools\bench.ps1` builds the same image as before, byte for byte.
+The RP2s need `chipsharp setup -t pico-usb` (or `-t rp2350-zero-usb`: LLVM, plus Node.js with `--with-emulators`) and,
+for the check, `npm ci` once in `..\ChipSharp\tools\rp2040-sim` and `..\ChipSharp\tools\rp2350-sim`. The second host
+(ChipSharp eec5e88): pico-usb 44.3 KB flash (RAM 10.9 KB and the 224 KB heap), rp2350-zero-usb 47.0 KB (10.2 KB and
+the 480 KB heap); the UART builds 4-5 KB less, the ADS1115 ones 3 KB more. The check runs both boards on both links:
+the link's frames, 'U', an 'O' above the limit refused with no PWM moved and the +15 V off, 'P' (5 tries, each +15 V
+on, VPP then VDD up, VDD then VPP off, +15 V off; 320 clocks on PA3 and 29 on PA0), 'C' IHRC at 2, 4 and 8 MHz (159
+gates of exactly 1 pass), 'C' bandgap, run mode at 9600, 57600 and 115200 baud, 'Q' VDD then the +15 V off. The
+ADS1115 builds: only a missing ADS1115 (the simulators have none yet): 'U' 0 / 0 and every supply refused.
 
 ## The classic ESP32 board (ESP32-DevKitC and its 30/38-pin clones, ChipSharp target `esp32-devkitc`)
 
@@ -373,7 +396,7 @@ it (14.5-15.5 V), and connect its ground to the ESP32's GND. The target-line res
 | LM358 (DIP-8) + DIP-8 socket | the op-amp stage | owned (IC kit, sockets) |
 | Resistors 20k x3, 6.8k, 220k x2, 100k x2, 20k x2 (dividers), 2.2k; 1k x5 (step 3) | the stage, the dividers, the bleeder, the line resistors | owned (1 % kit; 6.8k/220k stand in for Easy PDK's 6.2k/240k) |
 | Electrolytic 47 uF (25 V+) | the +15 V rail | owned (kit) |
-| **100 nF ceramic capacitors** | step 2: rail decoupling, op-amp outputs | **buy** (none in the orders; not in hand yet) |
+| 100 nF ceramic capacitors | step 2: rail decoupling, op-amp outputs; the RP2s' RC filters | owned (100 nF x100 in the orders, 2026-12-19 inventory) |
 | +15 V: an MT3608 boost module set to 15 V, or a USB-C PD trigger board set to 15 V | step 2: the op-amp supply | MT3608 modules owned (x15, in the orders); the PD board owned, but it needs a PD charger that offers 15 V |
 | PNP (S8550 / BC327), NPN (S8050 / BC337 / 2N3904), 10k x3, 1k (2.2k with the PD board) | the +15 V switch | owned (transistor and resistor kits) |
 | **A digital multimeter** | step 2: the meter checks | **check**: not in the orders nor the buy list |
@@ -385,11 +408,106 @@ it (14.5-15.5 V), and connect its ground to the ESP32's GND. The target-line res
 | BSS138 level-shifter modules | NOT for the target lines (target VDD sweeps 2-5.8 V) | owned, unused |
 | Padauk chips: PFS154 x100, PFS173 x70, PFS122 x20, a lot each of PMS171B, PMS150C and PMS150G ([the chips](#the-chips-pdk13-pdk14-pdk15)) | the targets | in the orders; none in a socket before step 2's checks |
 
+## The RP2040 Pico and the RP2350-Zero (ChipSharp targets `pico-usb` and `rp2350-zero-usb`)
+
+The same engine on a Raspberry Pi Pico (RP2040; the "RP2040 PICO TYPE-C" clone is the same) and a Waveshare
+RP2350-Zero (RP2350A). They have no DAC, so each supply's control is PWM through a two-pole RC filter. They measure
+with their own ADC (or an ADS1115), switch the stages' +15 V on GPIO7, and talk to the PC on their own USB port
+(ChipSharp's ConsolePort: a "USB Serial Device", ids 1209:0001, no driver) or on UART0 through a USB-UART adapter. 'I'
+answers HW:9.2 on the Pico and HW:9.3 on the RP2350-Zero. The analog stage, the socket and the target lines are steps
+2 and 3's; only the control side and the pins change. Checked in rp2040js and rp2350js only.
+
+Build: `tools\build.ps1 -Board pico` (artifacts\pico-usb\PdkSharp.Pico.uf2) or `-Board rp2350-zero`
+(artifacts\rp2350-zero-usb\PdkSharp.Rp2350Zero.uf2). Add `-Link uart` for the adapter build (targets pico, rp2350-zero)
+and `-Sense ads1115` for the ADS1115 one (artifacts\<target>-ads1115\). Flash: hold BOOTSEL (on the RP2350-Zero: BOOT)
+while plugging the board in, then `.tools\chipsharp\chipsharp.exe flash artifacts\pico-usb\PdkSharp.Pico.uf2 -t pico-usb`,
+or copy the .uf2 to the RPI-RP2 / RP2350 drive. A USB build that is already running takes the next flash through its
+1200-baud touch.
+
+### What changes against the ESP32
+- **Control**: PWM at 30 kHz with 4096 steps, both supplies on PWM slice 1 (GPIO2 VPP, GPIO3 VDD), each through 4.7k /
+  100 nF / 4.7k / 100 nF into its LM358 stage's + input, where the 220k pull-down stays. A step is 1.5 mV on VDD and
+  3.0 mV on VPP (the ESP32's DAC: 26 and 54 mV); about 0.4 mV of ripple is left at the filter. The model counts the
+  filter's loss into the 220k (x0.959): VDD 6.33 V, VPP 12.47 V at the top step. A change settles to 0.1 % in about
+  5 ms; the board says 5 ms, and the regulation confirms each move by measuring.
+- **Sense**: the chip's 12-bit ADC on GPIO26 (VDD /6) and GPIO27 (VPP /6), 16 readings averaged (15 mV closeness). Its
+  reference is the board's 3.3 V: the meter checks show how close it is. Or the ADS1115 build: I2C0 (GPIO4 SDA, GPIO5
+  SCL, ADDR to GND: 0x48), A0 and A1 on the same dividers, +-2.048 V, 860 readings a second (5 mV closeness). A missing
+  ADS1115 reads 0 V, and every supply request is then refused.
+- **The +15 V switch**: step 2's circuit with the board's 5 V (Pico: VBUS, pin 40; RP2350-Zero: its 5V pin) at the
+  PNP's emitter and GPIO7 through 10k at the NPN's base. Optional.
+- **Pulse counter**: PA3 (GPIO10) counted by a PIO state machine; PA4 (GPIO12) is the gate's output. A 1-period gate is
+  exact at 8 MHz in the simulators.
+- **Run mode**: UART1 (GPIO8 TX to PA0, GPIO9 RX from PA7).
+- **Levels**: the RP2040's pins are not 5 V tolerant; the RP2350's take 5 V only while the board is powered, and never
+  GPIO26-29. Both get 1 kohm and Schottky clamps on every target line, as in step 3. The RP2350's erratum E9 (an input
+  with only its own pull-down can stay near 2.2 V) needs **4.7k pull-downs to GND at the socket on PA3, PA6 and PA7** on
+  the RP2350-Zero.
+
+### Pin maps
+
+| GPIO | Pico (RP2040) | RP2350-Zero |
+|---|---|---|
+| 0, 1 | UART0 TX, RX to the PC (UART build only) | the same |
+| 2 | PWM 1A -> RC -> VPP stage | the same |
+| 3 | PWM 1B -> RC -> VDD stage | the same |
+| 4, 5 | I2C0 SDA, SCL to the ADS1115 (ADS1115 build only) | the same |
+| 6 | button to GND (pull-up) | the same |
+| 7 | the +15 V switch (PWM held at 0 or 100 %) | the same |
+| 8 | PA0 (socket pin 11): UART1 TX; OTP3_1's second clock in 'P' | the same |
+| 9 | PA7 (socket pin 6): UART1 RX | the same |
+| 10 | PA3 = ICPCK (socket pin 9), the pulse counter | the same |
+| 11 | PA6 = ICPDA (socket pin 7) | the same |
+| 12 | PA4 (socket pin 10) | the same |
+| 13 | - | LED 1 (330 ohm; the board's own LED is a WS2812, unused) |
+| 14, 15 | LED 2, LED 3 (330 ohm) | the same |
+| 25 | LED 1 (the Pico's own) | - |
+| 26 | ADC0 <- VDD /6 | the same |
+| 27 | ADC1 <- VPP /6 | the same |
+
+```
+ RP2 GPIO2 --[4.7k]--+--[4.7k]--+--- LM358 VPP stage's + input (pin 5)    (GPIO3: the same into pin 3, VDD)
+                   [100nF]    [100nF]  +--[220k]-- GND
+                     GND        GND
+ RP2350-Zero only: 4.7k from socket pins 9 (PA3), 7 (PA6) and 6 (PA7) to GND.
+ UART build: the adapter's RX to GPIO0, its TX to GPIO1, GND to GND (3.3 V levels).
+```
+
+### Parts (besides steps 2 and 3)
+
+| Part | Have? |
+|---|---|
+| Pico (or Type-C clone) or RP2350-Zero, and a USB cable | owned |
+| 4.7k x4 (filters), plus x3 for the RP2350-Zero's E9 pull-downs | owned (1 % kit) |
+| 100 nF ceramic x4 (filters) | owned (the 100 nF x100 in the orders) |
+| ADS1115 (ADS1115 build only) | owned |
+| USB-UART adapter (UART build only) | owned |
+
+### Real-board steps (the Pico; the RP2350-Zero's differences at the end)
+1. Build step 2's analog stage with the RC filters above (and the switch on GPIO7 if wanted), nothing in the socket;
+   meter the +15 V source (14.5-15.5 V) before anything is connected to the board.
+2. Build and flash; all LEDs flash for 100 ms at start.
+3. `easypdkprog -p COMx -v probe`: `Hardware:9.2 Firmware:0.7 Protocol:1.3`, then "Nothing found."; then
+   `easypdkprog -v probe` without `-p` must find the board; then `tools\link-test.ps1 -Port COMx`.
+4. Step 2's meter checks, items 1-7, with `tools\meter.ps1 -Port COMx`: the readback within 15 mV below each target and
+   the meter within 3 %, VPP's ripple on the meter's AC range under 10 mV, the limits refused, the 5 s quiet
+   switch-off, a missing +15 V refused, the switch's rail below 0.5 V idle and after a reset and 14.5-15.5 V while a
+   supply is on. Readings more than 3 % off: the ADS1115 build, and repeat.
+5. Step 3's wiring with the pins above and a **PFS154**: step 3, items 1-8.
+6. Step 4 (calibration at 2 MHz, then padauk-hello at 8 MHz, with the logic analyzer on PA3 and PA4: each PA4 pulse
+   must span exactly one PA3 rising edge), then step 5 (run mode at 115200).
+7. Step 3b (a PFS173, then a PFS122), then step 6 (a PMS171B, then a PMS150C), never with `--noblankchk`, `--noverify`
+   or `--nocalibrate`.
+
+The RP2350-Zero: build with `-Board rp2350-zero`; 'I' gives `Hardware:9.3`; the first flash uses the BOOT button; LED 1
+is GPIO13; the three 4.7k pull-downs must be in place before step 5 (without them, reads of PA3, PA6 and PA7 can go
+wrong).
+
 ## Real-board checklist for step 1 (no chip in any socket; nothing wired but optional LEDs/button)
 1. Build as above, then flash: `.tools\chipsharp\chipsharp.exe flash src\PdkSharp.Esp32\bin\Release\net10.0\PdkSharp.Esp32.dll -t esp32-devkitc --port COM6`
    (your board's port). With LEDs wired, all three flash for 100 ms when it starts.
 2. Install easypdkprog: `.tools\chipsharp\chipsharp.exe setup -t pfs154-bare`.
-3. With the port: `easypdkprog -p COM6 -v probe`. Expected: `FREE-PDK EASY PROG - Hardware:9.1 Firmware:0.6 Protocol:1.3`,
+3. With the port: `easypdkprog -p COM6 -v probe`. Expected: `FREE-PDK EASY PROG - Hardware:9.1 Firmware:0.7 Protocol:1.3`,
    then `Probing IC... Nothing found.` (an empty socket). Watch the LEDs: if they flash as easypdkprog starts,
    opening the port reset the board (report it; easypdkprog then says it found no programmer).
 4. Without the port: `easypdkprog -v probe`. Expected: `Searching programmer... found: COM6` and the same lines. (The
