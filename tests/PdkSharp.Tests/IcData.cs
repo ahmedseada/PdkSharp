@@ -35,6 +35,14 @@ internal sealed record IcData(string Name, ushort Id, byte Type, int AddressBits
     public static IcData Pmc251 { get; } = new("PMC251", 0x058, 0x31, 13, 16, 0x400, 0x3F9, 0x400, (2.5, 5.0, 2.5, 5.5),
         (4.3, 8.0, 5.8, 10.5), 1, 1, 8, (4.3, 8.0, 5.8, 10.5), 2);
 
+    /// <summary>
+    /// The PMS150G: OTP1_2 as the PMS150C, 13-bit words, 1K of them, but its own id and its write at VDD 6.5 V, VPP 6.5 V
+    /// (ChipSharp's targets/chip/pms150g.json "programming", from free-pdk's development fpdkicdata.c; easypdkprog 1.3
+    /// has no PMS150G); it has no erase (the erase voltages are the write's, never used).
+    /// </summary>
+    public static IcData Pms150g { get; } = new("PMS150G", 0x639, 0x12, 12, 13, 0x400, 0x3F5, 0x400, (2.5, 5.5, 2.0, 2.0),
+        (3.5, 6.5, 6.5, 6.5), 2, 1, 8, (3.5, 6.5, 6.5, 6.5), 0);
+
     /// <summary>A blank word: every one of the word's bits.</summary>
     public int Blank => (1 << CodeBits) - 1;
 
