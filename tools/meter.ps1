@@ -9,6 +9,9 @@
 #   powershell -ExecutionPolicy Bypass -File tools\meter.ps1 -Port COM6 -Vdd 5.0 -Vpp 8.5
 #       sets those two (volts) and shows the readback until Enter or Esc, then switches both off.
 #   ... -Port COM6 -Vdd 2.5 -Once          sets, prints one readback, switches off
+#   ... -Port COM6 -Vdd 6.5 -Vpp 6.5 -Pms150g
+#                                          the PMS150G's write voltages: with -Pms150g the 'O' names the PMS150G (its id,
+#                                          0x639), which alone lets VDD go above 6.0 V, up to 6.6 V (README, "The PMS150G")
 #   ... -Port COM6 -Leds 7                 LEDs (bit 0 LED 1, bit 1 LED 2, bit 2 LED 3)
 #   ... -Port COM6 -Button                 the button's state for 10 s
 #   ... -SelfTest                          no port: checks the script's frames against canned answers
@@ -23,8 +26,11 @@ param(
     [switch]$Once,
     [int]$Leds = -1,
     [switch]$Button,
+    [switch]$Pms150g,
     [switch]$SelfTest
 )
+# the PMS150G's id, sent with -Pms150g as 'O''s third u32 (-1: none)
+$IcId = if ($Pms150g) { 0x639 } else { -1 }
 $ErrorActionPreference = "Stop"
 . (Join-Path $PSScriptRoot "pdklink.ps1")
 
@@ -43,8 +49,8 @@ function Format-Readback($wanted, $measured) {
 
 # Sets the pair; then shows the readback every 250 ms until Enter (true: go on) or Esc (false: stop).
 function Watch-Voltages($io, [double]$vdd, [double]$vpp) {
-    if (-not (Set-ProgrammerVoltages $io $vdd $vpp)) {
-        Write-Host ("VDD {0:0.00} V, VPP {1:0.00} V: REFUSED. Both supplies are off. Above the board's limits (6.0 V, 11.0 V), or not reached: is +15 V there, are the dividers wired?" -f $vdd, $vpp)
+    if (-not (Set-ProgrammerVoltages $io $vdd $vpp $IcId)) {
+        Write-Host ("VDD {0:0.00} V, VPP {1:0.00} V: REFUSED. Both supplies are off. Above the board's limits (6.0 V, 11.0 V; 6.6 V VDD with -Pms150g), or not reached: is +15 V there, are the dividers wired?" -f $vdd, $vpp)
         return $false
     }
 
@@ -106,7 +112,7 @@ try {
         }
     }
     elseif ($Once) {
-        if (Set-ProgrammerVoltages $serial $Vdd $Vpp) {
+        if (Set-ProgrammerVoltages $serial $Vdd $Vpp $IcId) {
             Start-Sleep -Milliseconds 100
             Write-Host (Format-Readback @($Vdd, $Vpp) (Get-ProgrammerVoltages $serial))
         }

@@ -402,7 +402,9 @@ public static class Engine
     }
 
     // 'O': VDD then VPP, two u32 in millivolts (as the Easy PDK sets them); an error frame and both off when either
-    // cannot be set (above the board's limit, or not reached)
+    // cannot be set (above the board's limit, or not reached). A third u32, when it is the PMS150G's id (0x639), lets VDD
+    // go up to 6.6 V (Padauk.Pms150gVddMillivolts), for the meter check of the voltage its write takes, with the socket
+    // empty (tools\meter.ps1 -Pms150g); any other third u32, or none, keeps the board's limit. easypdkprog never sends 'O'
     private static void SetVoltages<TLink, TBoard>(ReadOnlySpan<byte> payload, ref TLink link, ref TBoard board)
         where TLink : struct, IHostLink
         where TBoard : struct, IBoard
@@ -415,8 +417,11 @@ public static class Engine
 
         var vdd = BinaryPrimitives.ReadUInt32LittleEndian(payload);
         var vpp = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(4));
+        var vddLimit = payload.Length >= 12 && BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(8)) == Padauk.Pms150gId
+            ? Padauk.Pms150gVddMillivolts
+            : board.LimitMillivolts(Supply.Vdd);
         if (vdd > int.MaxValue || vpp > int.MaxValue
-            || !Supplies.Set(ref board, Supply.Vdd, (int)vdd) || !Supplies.Set(ref board, Supply.Vpp, (int)vpp))
+            || !Supplies.Set(ref board, Supply.Vdd, (int)vdd, vddLimit) || !Supplies.Set(ref board, Supply.Vpp, (int)vpp))
         {
             SuppliesOff(ref board);
             SendError(ref link);

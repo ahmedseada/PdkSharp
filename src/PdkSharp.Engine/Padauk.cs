@@ -117,6 +117,30 @@ public static class Padauk
     /// <summary>A command's voltages: the pair to enter and send the key, and the pair for the operation.</summary>
     public readonly record struct Voltages(int VddCommand, int VppCommand, int VddOperation, int VppOperation);
 
+    // ---- the PMS150G's write VDD ----
+
+    /// <summary>
+    /// The PMS150G's 12-bit id: the one its key's frame answers with (free-pdk's development branch, fpdkicdata.c, the
+    /// PMS150G's entry: id12bit 0x639, OTP1_2, 13-bit words). easypdkprog 1.3 does not know the chip; ChipSharp's own
+    /// client writes it over this protocol (1.3), its words scrambled on the PC.
+    /// </summary>
+    public const ushort Pms150gId = 0x639;
+
+    /// <summary>
+    /// The most VDD a PMS150G's write may set: 6.6 V, above every board's 6.0 V limit, for this chip only. free-pdk's
+    /// development table asks 7.0 V for its write and notes that the Easy PDK's own most, "~6.6V", "works fine"
+    /// (fpdkicdata.c, the PMS150G's vdd_write_hv); the PMS150G datasheet (V0.12, 9.1.8) says its own writer may put more
+    /// than 7.8 V on VDD. 6.6 V is also the boards' hardware ceiling: the ESP32's DAC (3.3 V) times the stage's 2, the
+    /// RP2s' 6.33 V. Only a 'W' whose payload names the PMS150G (<see cref="IsPms150g"/>) and whose chip answered with its
+    /// id at the command's own voltages gets it, and only for the write's VDD; and an 'O' that names it, for the meter
+    /// check before the first PMS150G (Engine's 'O'). Every other request keeps the board's limit.
+    /// </summary>
+    public const int Pms150gVddMillivolts = 6600;
+
+    /// <summary>True for a request that names the PMS150G: its id (<see cref="Pms150gId"/>), OTP1_2 and 13-bit words.</summary>
+    public static bool IsPms150g(ushort icId, byte type, int dataBits) =>
+        icId == Pms150gId && type == Otp1_2 && dataBits == 13;
+
     // ---- the commands ----
 
     /// <summary>
@@ -282,7 +306,7 @@ public static class Padauk
             return Protocol.ErrorWrongIc;
         }
 
-        if (!SetOperationVoltages(ref board, voltages, WriteVoltageSettle))
+        if (!SetOperationVoltages(ref board, voltages, WriteVoltageSettle, board.LimitMillivolts(Supply.Vdd)))
         {
             Leave(ref board, 0);
             return Protocol.ErrorOperationVoltages;
@@ -358,7 +382,9 @@ public static class Padauk
             return Protocol.ErrorWrongIc;
         }
 
-        if (!SetOperationVoltages(ref board, voltages, WriteVoltageSettle))
+        // the write's VDD: up to 6.6 V for a PMS150G (its id checked in the socket above), the board's limit otherwise
+        var vddLimit = IsPms150g(icId, type, dataBits) ? Pms150gVddMillivolts : board.LimitMillivolts(Supply.Vdd);
+        if (!SetOperationVoltages(ref board, voltages, WriteVoltageSettle, vddLimit))
         {
             Leave(ref board, 0);
             return Protocol.ErrorOperationVoltages;
@@ -469,7 +495,7 @@ public static class Padauk
         }
 
         if ((voltages.VppCommand != voltages.VppOperation || voltages.VddCommand != voltages.VddOperation)
-            && !SetOperationVoltages(ref board, voltages, ReadVoltageSettle))
+            && !SetOperationVoltages(ref board, voltages, ReadVoltageSettle, board.LimitMillivolts(Supply.Vdd)))
         {
             return Protocol.ErrorOperationVoltages;
         }
@@ -477,11 +503,11 @@ public static class Padauk
         return icId;
     }
 
-    // VDD then VPP to the operation's pair, each held for the settle time
-    private static bool SetOperationVoltages<TBoard>(ref TBoard board, Voltages voltages, int settle)
+    // VDD (no higher than vddLimit) then VPP to the operation's pair, each held for the settle time
+    private static bool SetOperationVoltages<TBoard>(ref TBoard board, Voltages voltages, int settle, int vddLimit)
         where TBoard : struct, IBoard
     {
-        if (!Supplies.Set(ref board, Supply.Vdd, voltages.VddOperation))
+        if (!Supplies.Set(ref board, Supply.Vdd, voltages.VddOperation, vddLimit))
         {
             return false;
         }

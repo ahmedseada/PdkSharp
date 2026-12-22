@@ -33,7 +33,10 @@ public static class Protocol
     /// <summary>'B': answers one byte, 1 while the button is pressed.</summary>
     public const byte GetButton = (byte)'B';
 
-    /// <summary>'O': VDD and VPP in millivolts (two u32). easypdkprog never sends it (free-pdk's test tool and ours do).</summary>
+    /// <summary>
+    /// 'O': VDD and VPP in millivolts (two u32), and optionally an IC's id (a third u32: the PMS150G's lets VDD go up to
+    /// 6.6 V, for a meter check). easypdkprog never sends it (free-pdk's test tool and ours do).
+    /// </summary>
     public const byte SetVoltages = (byte)'O';
 
     /// <summary>'U': answers the reference, VDD and VPP measured, in millivolts (three u32). Test tools only.</summary>

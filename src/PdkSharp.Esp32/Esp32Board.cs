@@ -91,8 +91,9 @@ internal struct Esp32Board : IBoard
         DacMillivolts * (supply == Supply.Vdd ? VddGainThousandths : VppGainThousandths) / 1000;
 
     // easypdkprog 1.3's table needs at most VDD 5.8 V and VPP 11.0 V (the PMS154C's; PFS154/PFS173 9.0 V, PMS150C and
-    // PMS171B 10.5 V); an LM358 on 15 V gives about 13 V at most. A request above is refused, never clamped (the
-    // PMS150G's 7.0 V VDD of the unreleased protocol 1.5 among them)
+    // PMS171B 10.5 V); an LM358 on 15 V gives about 13 V at most. A request above is refused, never clamped. The one
+    // exception is the engine's, not the board's: a PMS150G's write may have VDD up to 6.6 V (Padauk.Pms150gVddMillivolts,
+    // this stage's top: the DAC's 3.3 V times 2)
     public readonly int LimitMillivolts(Supply supply) => supply == Supply.Vdd ? 6000 : 11000;
 
     public readonly void SetControl(Supply supply, int step) =>
