@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Version 0.8.** 'I' answers "FREE-PDK EASY PROG - HW:9.n SW:0.8 PROTO:1.3": the firmware with the PMS150G's write VDD
+  below (0.7 was steps 1-6 and the second host).
 - **The PMS150G's write VDD, up to 6.6 V, for that chip only.** A 'W' whose payload names the PMS150G (its id 0x639,
   OTP1_2, 13-bit words) may set the write's VDD up to 6.6 V (`Padauk.Pms150gVddMillivolts`), and only after the chip in
   the socket has answered with the PMS150G's id at the command's own voltages; every other request keeps the boards'

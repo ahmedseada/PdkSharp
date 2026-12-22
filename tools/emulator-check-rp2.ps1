@@ -104,7 +104,7 @@ $linkArguments = @('--input', '6=low@350ms') +
 $arguments = $senses + $linkArguments + (Sent 'O\x08\x00\x00\x00\x00\xe0\x2e\x00\x00@650ms') + (Sent 'P\x00@700ms')
 Run $file $log 1200 $arguments
 $frames = Frames ([IO.File]::ReadAllBytes($file))
-$version = "FREE-PDK EASY PROG - HW:9.$minor SW:0.7 PROTO:1.3`n"
+$version = "FREE-PDK EASY PROG - HW:9.$minor SW:0.8 PROTO:1.3`n"
 foreach ($n in 0, 3) {
     $text = [Text.Encoding]::ASCII.GetString((Frame $frames $n 'A' $version.Length))
     if ($text -ne $version) { throw "frame $n is '$text', not the version" }
