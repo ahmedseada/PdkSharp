@@ -32,13 +32,15 @@ namespace PdkSharp;
 /// <remarks>
 /// <para>
 /// Steps 1 to 3 answer 'I' (the version), 'L' (LEDs), 'B' (the button), 'S' and 'G' (the IC buffer), 'O' (set VDD
-/// and VPP, regulated: <see cref="Supplies"/>), 'U' (measure them), 'Q', and for the flash ICs 'P' (probe), 'R'
-/// (read), 'Z' (blank check), 'E' (erase: flash ICs only), 'W' (write) and 'V' (verify) for the flash and OTP ICs
-/// (<see cref="Padauk"/>; an OTP3_1 IC gets <see cref="Protocol.ErrorUnknown"/>, "FPDK_ERROR: unknown"); 'C' (calibrate:
-/// <see cref="Calibration"/>); 'X', 'Q' and 'D' (run mode: <see cref="RunMode"/>), 'D' never answered.
+/// and VPP, regulated: <see cref="Supplies"/>), 'U' (measure them), 'Q', and 'P' (probe: the flash ICs, then the OTP
+/// kinds, OTP3_1 last), 'R' (read), 'Z' (blank check), 'E' (erase: flash ICs only), 'W' (write) and 'V' (verify) for the
+/// flash and OTP ICs of every core, 13, 14 or 15 bits a word (<see cref="Padauk"/>; an OTP3_1 IC, found by 'P', gets
+/// <see cref="Protocol.ErrorUnknown"/>, "FPDK_ERROR: unknown", for the rest); 'C' (calibrate: <see cref="Calibration"/>);
+/// 'X', 'Q' and 'D' (run mode: <see cref="RunMode"/>), 'D' never answered.
 /// </para>
 /// <para>
-/// The supplies are off from <see cref="Start"/> on, and go off again whenever setting them fails. 'O' lights all the
+/// The supplies, and the +15 V that powers their stages (<see cref="IBoard.BoostSwitch"/>), are off from
+/// <see cref="Start"/> on, and go off again whenever setting them fails. 'O' lights all the
 /// LEDs while a supply is on. The Easy PDK keeps the voltages of an 'O' after the PC closes its port; a programmer
 /// behind a UART bridge cannot see the port close, so here they go off once no frame has come for
 /// <see cref="QuietMilliseconds"/> (a PC tool that watches them keeps asking 'U').
@@ -195,7 +197,8 @@ public static class Engine
 
     /// <summary>
     /// Everything off and released, each step on its own so that one that fails does not keep the next from running:
-    /// run mode stopped, the counter closed, VDD and VPP off, the target's lines inputs, the LEDs off.
+    /// run mode stopped, the counter closed, VDD and VPP off (then the +15 V, by <see cref="Supplies.Off"/>), the +15 V
+    /// off once more on its own (in case switching a supply off failed), the target's lines inputs, the LEDs off.
     /// </summary>
     public static void SafeState<TBoard>(ref TBoard board)
         where TBoard : struct, IBoard
@@ -219,6 +222,14 @@ public static class Engine
         try
         {
             Supplies.Off(ref board);
+        }
+        catch (Exception)
+        {
+        }
+
+        try
+        {
+            board.BoostSwitch(false);
         }
         catch (Exception)
         {

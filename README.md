@@ -2,8 +2,9 @@
 
 https://github.com/ahmedseada/PdkSharp
 
-PdkSharp programs Padauk microcontrollers (the PFS154 first, then the one-time programmable PMS150C) from an ordinary
-microcontroller board. Its firmware is written in C# and compiled with [ChipSharp](https://github.com/ahmedseada/ChipSharp)
+PdkSharp programs Padauk microcontrollers of all three cores, PDK13, PDK14 and PDK15 (flash chips such as the PFS154
+and the PFS173, one-time programmable ones such as the PMS171B and the PMS150C: [the chips](#the-chips-pdk13-pdk14-pdk15))
+from an ordinary microcontroller board. Its firmware is written in C# and compiled with [ChipSharp](https://github.com/ahmedseada/ChipSharp)
 (the checkout next to this one: `..\ChipSharp`). It speaks the protocol of free-pdk's **Easy PDK programmer**, so
 free-pdk's own host tool, `easypdkprog`, and `chipsharp flash -t pfs154-bare` drive it as they drive an Easy PDK.
 
@@ -26,6 +27,8 @@ with an empty socket.
 | 4 | 'C' calibration (ChipSharp's `PulseCounter`) | done (simulator: 2, 4 and 8 MHz; 8 MHz is the first thing to watch on the board) |
 | 5 | 'X'/'Q'/'D' run mode: the target's serial port to the PC | done (simulator) |
 | 6 | OTP chips (PMS150C) | done (simulator: the probe's sequences and the write pulses; no OTP chip model in chipsim) |
+| Cores | Every core by data (PDK13, PDK14, PDK15: [the chips](#the-chips-pdk13-pdk14-pdk15)); 'P' finds OTP3_1 chips too; the switch of the +15 V | done (simulator) |
+
 Later boards: the RP2350-Zero and RP2040 Pico (USB, needs ChipSharp's `ConsolePort`), the ESP32-S3/C6/C5.
 
 ## Credits and licence
@@ -45,6 +48,42 @@ terms of the GNU General Public License as published by the Free Software Founda
 or (at your option) any later version. See [LICENSE](LICENSE). ChipSharp itself (referenced, not included) is
 Apache-2.0, which GPL-3.0 code may use.
 
+## The chips (PDK13, PDK14, PDK15)
+
+The firmware does not depend on the chip's core. easypdkprog sends everything about a chip with each command, from its
+own table (easy-pdk-programmer-software 1.3, fpdkicdata.c): the programming algorithm (the "type"), the word's bits
+(13, 14 or 15), the address's bits, the count, the voltages, the write block and its pulses. The engine takes them from
+the command, so a PDK13, a PDK14 and a PDK15 chip are programmed by the same firmware, and no width is written into it
+(a blank word is all ones in the word's bits). What differs per core lives on the PC: easypdkprog's table and its
+calibration loops, and ChipSharp's targets.
+
+The owner's chips (easypdkprog 1.3's data; the highest voltages are the most any of its commands asks for that chip):
+
+| Chip | Core | Memory | easypdkprog | Words x bits | Highest VDD / VPP | Never written (factory words) | ICID | ChipSharp target |
+|---|---|---|---|---|---|---|---|---|
+| PFS154 | PDK14 | flash | `-n PFS154` (FLASH_1) | 2048 x 14 | 5.8 / 9.0 V | 0x7E0-0x7EF | 0xAA1 | `pfs154-bare`, `pfs154-bare-8mhz` |
+| PFS173 | PDK15 | flash | `-n PFS173` (FLASH_1) | 3072 x 15 | 5.8 / 9.0 V | 0xBE0-0xBEF | 0xEA2 | coming with ChipSharp's PDK15 core |
+| PFS122 | PDK14 | flash | `-n PFS172` (FLASH_2; 1.3 has no PFS122) | 2048 x 14 | 5.3 / 5.5 V | 0x7E0-0x7EF | 0xCA6 (assumed) | `pfs122-bare` |
+| PMS171B | PDK14 | OTP | `-n PMS171B` (OTP2_2) | 1536 x 14 | 5.8 / 10.5 V | 0x5F6-0x5FF | 0xD36 | `pms171b-bare`, `pms171b-bare-8mhz` |
+| PMS150C | PDK13 | OTP | `-n PMS150C` (OTP1_2) | 1024 x 13 | 5.8 / 10.5 V | 0x3F6-0x3FF | 0xA16 | coming with ChipSharp's PDK13 core |
+| PMS150G | PDK13 | OTP | not in 1.3 | 1024 x 13 | 7.0 / 6.5 V | | | not supported (below) |
+
+- **What is programmed.** The program memory: a flash chip is erased (the whole chip: the protocol has no page erase),
+  written, verified and read; an OTP chip is written once, verified and read, never erased. The oscillator and bandgap
+  trims easypdkprog writes into the program after 'C'; the fuse word (the last word), which easypdkprog writes as a
+  one-word 'W'; serial numbers, which it puts into the program on the PC. The factory words above are never written and
+  are left out of the blank check and the verify. RAM holds nothing to program, and these chips have no EEPROM.
+- **Read-only in easypdkprog 1.3** (`(RO)` in `easypdkprog list`): PMS133/134 (OTP2_1, 15-bit words), whose reads work
+  here, and the 16-bit OTP3_1 chips PMC251, PMC271 and PMS271 (PDK16, outside the three cores). 'P' finds an OTP3_1 chip
+  as the Easy PDK does (`TYPE:OTP`, `IC is supported: PMC251 ...`); everything else on it answers "FPDK_ERROR: unknown",
+  as the Easy PDK firmware does not program them either.
+- **PMS150G: not supported.** easypdkprog 1.3 does not know it; free-pdk's unreleased protocol 1.5 does, with scrambled
+  words and VDD 7.0 V for writing, above every PdkSharp board's 6.0 V limit: such a request is refused, not clamped. Use
+  the PMS150C for PDK13 OTP.
+- The voltages above stay under the boards' limits (VDD 6.0 V, VPP 11.0 V; the most any chip in easypdkprog 1.3 asks
+  is VPP 11.0 V, the PMS154C's). The chips' absolute maximum ratings are in their Padauk datasheets, which were not
+  re-read for this table.
+
 ## How it is built
 
 ```
@@ -60,8 +99,9 @@ tools/                        setup-chipsharp.ps1, build.ps1, emulator-check.ps1
 ```
 
 - A board gives the engine two structs: an `IHostLink` (bytes to and from the PC, as they are) and an `IBoard` (LEDs,
-  button, milliseconds; the two supplies' control outputs, their model and limits, their measurement and settle time;
-  later the target's lines and the pulse counter). The engine's
+  button, milliseconds; the two supplies' control outputs, their model and limits, their measurement and settle time,
+  the switch of their +15 V (`BoostSwitch`); the target's lines PA3, PA6, PA4, PA0 and PA7, the pulse counter, the
+  target's UART). Nothing in either depends on the target's core: the word width comes from the PC. The engine's
   `Engine.Poll<TLink, TBoard>(ref link, ref board)` is generic over them with `struct` constraints, so ChipSharp
   compiles one copy per board with direct calls (no interfaces at run time, no heap), and the tests pass fakes.
 - The engine keeps its state in static fields (one programmer per firmware; the 8 KB IC buffer is a static array in
@@ -77,8 +117,14 @@ tools/                        setup-chipsharp.ps1, build.ps1, emulator-check.ps1
   says is waited for (up to 8 times the settle time), and every later move waits as long. It never goes past the model's step
   for 108 % of the request, and a first measurement under half of what the model expects stops it at once: a missing
   +15 V, a broken stage or a divider that reads low cannot push the output far above the request.
-- A request above the board's limits (the ESP32: VDD 6.0 V, VPP 11.0 V; easypdkprog's table needs at most 5.8 V and
-  10.5 V), or one not reached that way, switches both supplies off and answers 'E'.
+- A request above the board's limits (the ESP32: VDD 6.0 V, VPP 11.0 V; easypdkprog 1.3's table needs at most 5.8 V
+  and 11.0 V), or one not reached that way, switches both supplies off and answers 'E'. A request above the limit is
+  refused, never clamped to it: the PMS150G's 7.0 V VDD (only in free-pdk's unreleased protocol 1.5) is refused too.
+- **The +15 V switch** (`IBoard.BoostSwitch`): the op-amp stages' +15 V is on only while a supply is. The engine
+  switches it on before either supply's control leaves step 0 (the board waits until it is up: 10 ms on the ESP32),
+  and off once both are back at 0: every time the supplies go off (leaving programming mode, 'Q', a failure, the 5 s
+  quiet switch-off), after VDD and VPP. A refused request never switches it on. On the ESP32 it is GPIO27 (the circuit
+  in step 2's wiring); a board without a switch does nothing there.
 - The supplies are off at start (`Engine.Start`), after any failure, and when the PC has sent nothing for 5 s (the Easy
   PDK keeps an 'O''s voltages after its port closes; a board behind a UART bridge cannot see the close). All LEDs are
   lit while a supply is on.
@@ -88,18 +134,20 @@ tools/                        setup-chipsharp.ps1, build.ps1, emulator-check.ps1
   checks below find out how far; the ADS1115 is the fix if it is too far.
 
 ### When something fails
-A failure must never leave VPP or VDD up. Two layers see to it:
+A failure must never leave VPP or VDD up. Three layers see to it:
 - Every command, and run mode's polling, runs inside try/catch (ChipSharp catches .NET's exceptions on the chips with a
   heap, the ESP32 among them, including its own checks of pins, buses and indexes): on any exception run mode stops,
-  the pulse counter closes, the supplies go off, the target's lines are released, and the PC gets an error frame; the
-  firmware goes on answering.
+  the pulse counter closes, the supplies go off, the +15 V goes off, the target's lines are released, and the PC gets
+  an error frame; the firmware goes on answering.
 - What no catch sees (a stack overflow, a CPU fault, an exception the program does not catch) stops the program in
   ChipSharp's fatal stop, which (from ChipSharp 77d988e) sets every DAC to 0 V and off and every PWM output low.
+- The +15 V switch is driven as a PWM output held at 100 %, so the fatal stop drives it low too: the stages lose their
+  supply as well as their input. At reset the pin is an input and the switch's pull-down keeps the +15 V off.
 
 Not covered: a hang (ChipSharp stops the watchdogs) and the ESP32's double and kernel exceptions, which never reach the
-fatal stop: then the DACs keep driving, and the 220k pull-downs cannot pull against them (they hold the op-amps' inputs
-at 0 V only while the DACs are off: at power-up and reset). The LEDs are lit while a supply is on: if they stay lit and
-the programmer no longer answers, unplug the 15 V source, then the board.
+fatal stop: then the DACs and the switch keep driving, and the 220k pull-downs cannot pull against them (they hold the
+op-amps' inputs at 0 V only while the DACs are off: at power-up and reset). The LEDs are lit while a supply is on: if
+they stay lit and the programmer no longer answers, unplug the 15 V source, then the board.
 
 ### Programming flash ICs (step 3)
 `Padauk.cs` follows free-pdk's fpdk.c: enter with the command's entry pair (VPP, 100 us, VDD, 500 us: the IC resets into
@@ -130,8 +178,10 @@ blank words that is left before the clocks that execute it, at the command's ent
 reads as the address on PA4 and the 13-bit word on PA6; writes in blocks of 2 words: the words and the address on PA4,
 one clock, the clock held high about 480 us while PA4 toggles 8 times (the programming pulse), one more clock; the
 write voltages the command's high-voltage pair (PMS150C: VDD 5.8 V, VPP 10.5 V, never above). A PMS150C's whole 1014
-words take about 0.65 s to write and 0.23 s to verify on the ESP32. OTP3_1 (PMC251, PMS271: their write is not in the
-Easy PDK either) answers "not supported".
+words take about 0.65 s to write and 0.23 s to verify on the ESP32. OTP3_1 (PMC251, PMS271: 16-bit words; their write
+is not in the Easy PDK either): 'P' finds one as fpdk.c does (the key 0x5A5A5A5A and 27 zero bits on PA4, then the
+16 + 1 + 12 bits of its id on PA6, clocked by PA0, with PA7 held low), so easypdkprog names it; anything else on it
+answers "not supported".
 
 What could waste a chip, and what the firmware does about it: an OTP bit goes from 1 to 0 once, for good. The firmware
 never erases one ('E' is refused without powering the chip), never writes on its own (each 'W' writes each block once,
@@ -187,7 +237,8 @@ board (1 = the classic ESP32; the next boards 2, 3, ...); **SW 0.n** is this fir
 - DTR coming on does not reset an ESP32-DevKitC: its auto-reset circuit resets the chip only while RTS is on and DTR
   off. Whether a given PC leaves RTS on when easypdkprog opens the port is what the board check below finds out: the
   LEDs flash for 100 ms whenever the firmware starts.
-- An OTP3_1 IC's 'R', 'Z', 'W', 'V' answer 0xFFFF ("FPDK_ERROR: unknown"), as does an OTP IC's 'E'; a failed 'C' or
+- 'P' tries a flash IC, then OTP1_2, OTP2_2, OTP2_1 and OTP3_1, as the Easy PDK does. An OTP3_1 IC's 'R', 'Z', 'W',
+  'V' answer 0xFFFF ("FPDK_ERROR: unknown"), as does an OTP IC's 'E'; a failed 'C' or
   'X' an error frame ("Calibration failed", "Could not start IC"); 'D' gets no answer, as on the Easy PDK.
 
 ## Build, test, check in the simulator
@@ -225,6 +276,12 @@ VPP up before VDD and VDD off before VPP: 261 clocks. `tools\bench.ps1` times th
 pulses on the same build: 512 flash write pulses of 16-17 us, 256 OTP ones of 31-32 us on PA4, each while the clock is
 held high. The check also calibrates at 2 and 8 MHz (159 gates of exactly 1 pass each) and runs run mode at 57600 and
 115200 baud (ChipSharp's Padauk console at 2 and 8 MHz).
+The cores and the +15 V switch (ChipSharp 2fda028): 63,376 bytes (iram 53.7 KB, dram 18.6 KB and the 256 KB heap;
+57,728 bytes before, the switch's PWM driver most of the difference). 'P' now tries OTP3_1 too: 5 tries, 320 rising
+edges on GPIO18 (OTP3_1's key: 59) and 29 on GPIO22 (PA0, its id's clock), and each try switches the +15 V (GPIO27)
+on 10 ms before VPP's DAC moves and off after VDD's and VPP's DACs are at 0; the refused 'O' never switches it on.
+The check's stimuli after a supply comes on (PA0 low for the bandgap, the IC's 'U' in run mode) are 10 ms later than
+before, for the +15 V's start. `tools\bench.ps1` builds the same image as before, byte for byte.
 
 ## The classic ESP32 board (ESP32-DevKitC and its 30/38-pin clones, ChipSharp target `esp32-devkitc`)
 
@@ -252,8 +309,10 @@ low.
 | 18 | target PA3 = ICPCK (clock; the pulse counter's input in calibration) | 3 |
 | 19 | target PA6 = ICPDA (data) | 3 |
 | 21 | target PA4 (data to OTP chips; calibration steps) | 3 |
-| 22 | target PA0 (run mode: to the target's RX, UART2 TX) | 5 |
-| 23 | target PA7 (run mode: from the target's TX, UART2 RX) | 5 |
+| 22 | target PA0 (run mode: to the target's RX, UART2 TX; an OTP3_1 chip's second clock in 'P') | 5 |
+| 23 | target PA7 (run mode: from the target's TX, UART2 RX; held low in an OTP3_1 chip's 'P') | 5 |
+| 27 | the +15 V switch (high = on; a PWM output held at 0 or 100 %) | 2 |
+
 Avoided: 0, 2, 5, 12, 15 (strapping), 6-11 (flash). Until their steps, the firmware keeps 18, 19 (pulled down), 21,
 22, 23, 25 and 26 as inputs. Optional: GPIO15 to GND through 1 kohm silences the ESP32 ROM's boot messages on UART0.
 
@@ -267,6 +326,17 @@ it (14.5-15.5 V), and connect its ground to the ESP32's GND. The target-line res
 ```
  +15 V supply (PD trigger board at 15 V, or an MT3608 boost set to 15 V): 100 nF + 47 uF to GND at the LM358's pin 8.
  LM358 pin 4 = GND (no negative rail in this build).
+
+ The +15 V switch (recommended; the Easy PDK switches its boost the same way): a PNP in the boost's input, turned on by
+ GPIO27 through an NPN. The firmware turns it on only while a supply is on.
+   ESP32 5V pin --- PNP emitter;  PNP collector --- MT3608 VIN+;  MT3608 VIN- --- GND
+   PNP base --[10k]-- 5V;   PNP base --[1k]-- NPN collector;  NPN emitter --- GND
+   NPN base --[10k]-- ESP32 GPIO27;  NPN base --[10k]-- GND    (GPIO27 high: +15 V on; low, reset or a failure
+                                                              stop: off; the 10k to GND holds it off at reset)
+   PNP: one for 0.5 A (S8550 / BC327 class); NPN: any small one (S8050 / BC337 / 2N3904).
+   With the PD trigger board instead: the same switch in its 15 V output (the emitter and the base's 10k at 15 V, a
+   2.2k in place of the 1k, a PNP for 25 V or more such as the BC327).
+ Without the switch the firmware runs as before: the +15 V simply stays on, and GPIO27 drives nothing.
 
  VDD channel (LM358 A: pins 1 out, 2 -, 3 +):
    ESP32 GPIO26 (DAC) ---+--- pin 3 (+)
@@ -304,7 +374,8 @@ it (14.5-15.5 V), and connect its ground to the ESP32's GND. The target-line res
 | Resistors 20k x3, 6.8k, 220k x2, 100k x2, 20k x2 (dividers), 2.2k; 1k x5 (step 3) | the stage, the dividers, the bleeder, the line resistors | owned (1 % kit; 6.8k/220k stand in for Easy PDK's 6.2k/240k) |
 | Electrolytic 47 uF (25 V+) | the +15 V rail | owned (kit) |
 | **100 nF ceramic capacitors** | step 2: rail decoupling, op-amp outputs | **buy** (none in the orders; not in hand yet) |
-| +15 V: USB-C PD trigger board set to 15 V | step 2: the op-amp supply | owned; **needs a PD charger that offers 15 V, or buy MT3608 modules** (not in hand yet) |
+| +15 V: an MT3608 boost module set to 15 V, or a USB-C PD trigger board set to 15 V | step 2: the op-amp supply | MT3608 modules owned (x15, in the orders); the PD board owned, but it needs a PD charger that offers 15 V |
+| PNP (S8550 / BC327), NPN (S8050 / BC337 / 2N3904), 10k x3, 1k (2.2k with the PD board) | the +15 V switch | owned (transistor and resistor kits) |
 | **A digital multimeter** | step 2: the meter checks | **check**: not in the orders nor the buy list |
 | **Schottky diodes: BAT43 or BAT85 (DO-35), or BAT54S (SOT-23) + adapter** | step 3: 10 clamps on the target lines | **buy** (not in hand yet; only 1N4148 owned: they clamp too high; 1N5817/1N5819 are too slow) |
 | ADS1115 module | optional precise voltage sense (I2C) | owned |
@@ -312,7 +383,7 @@ it (14.5-15.5 V), and connect its ground to the ESP32's GND. The target-line res
 | **SOP8 150 mil to DIP8 clamshell socket** | SOP-8 Padauk chips | **buy** (with the chips) |
 | Breadboard / proto board, LCR-T4 tester | building, checking parts | owned |
 | BSS138 level-shifter modules | NOT for the target lines (target VDD sweeps 2-5.8 V) | owned, unused |
-| Padauk chips: PFS154-S08 x10, PFS154-S16/D16 x5, PMS150C-S08/D08 x10 | the targets | **buy after step 2** |
+| Padauk chips: PFS154 x100, PFS173 x70, PFS122 x20, a lot each of PMS171B, PMS150C and PMS150G ([the chips](#the-chips-pdk13-pdk14-pdk15)) | the targets | in the orders; none in a socket before step 2's checks |
 
 ## Real-board checklist for step 1 (no chip in any socket; nothing wired but optional LEDs/button)
 1. Build as above, then flash: `.tools\chipsharp\chipsharp.exe flash src\PdkSharp.Esp32\bin\Release\net10.0\PdkSharp.Esp32.dll -t esp32-devkitc --port COM6`
@@ -354,6 +425,10 @@ the meter's black lead on GND (socket pin 12). VDD is socket pin 5, VPP socket p
    Enter): within about 5 s both supplies fall below 0.05 V and the LEDs go out.
 6. A missing +15 V: unplug the 15 V source, then `tools\meter.ps1 -Port COM6 -Vpp 8.5 -Once`: REFUSED, VPP stays
    below 0.05 V. Plug it back in.
+7. The +15 V switch (if wired), the meter on the LM358's pin 8: below 0.5 V with the firmware idle (no supply on) and
+   right after a reset; `tools\meter.ps1 -Port COM6 -Vdd 2.0 -Vpp 4.5`: 14.5-15.5 V while it shows the readback; Enter:
+   it falls (slowly: only the LM358 draws on the 47 uF). The limits of item 4 never switch it on (the meter stays below
+   0.5 V).
 
 ## Step 3 wiring: the target socket and its lines
 On top of step 2's analog stage, with the board and the 15 V source unplugged while wiring:
@@ -445,30 +520,49 @@ The same PFS154 in the socket.
    pulses of one bit, 8.6 us at 115200), the line idle for 16 bits, then its text. No 'U' means no connection: the
    firmware waits for it, as the Easy PDK does.
 
+## Step 3b: the other flash chips (after step 3)
+The same checks as step 3, items 1-7, with each chip's name and size ([the chips](#the-chips-pdk13-pdk14-pdk15)):
+- A **PFS122** (PDK14, FLASH_2) through `-n PFS172` (easypdkprog 1.3 has no PFS122; ChipSharp's `pfs122-bare` builds for
+  it): `probe` should answer `ICID:0xCA6`; `read` 2048 words; write ChipSharp's padauk-blink built with
+  `-t pfs122-bare`. Its write and erase run at VDD 5.3 V with VPP off.
+- A **PFS173** (PDK15, FLASH_1, 15-bit words), once ChipSharp's PDK15 target is merged: `probe` `ICID:0xEA2`; `read`
+  3072 words (a new chip reads 0x7FFF in every word but 0xBE0-0xBEF); write, verify, calibrate with ChipSharp's
+  padauk-blink and padauk-hello built for it.
+
 ## Step 6: OTP chips (only after steps 3 and 4 passed on flash chips)
-Step 4's item 4 included: helloworld_pms150c below calibrates at 8 MHz too, and a wrong calibration wastes the chip.
+Step 4's item 4 included: padauk-hello below calibrates at 8 MHz too, and a wrong calibration wastes the chip.
 
 **Each try costs a chip.** An OTP chip is written once: it cannot be erased, and a second write can only clear more
-bits, never undo the first. Use only free-pdk's ready-made programs here (ChipSharp has no PMS150C target: its core is
-13-bit, the PFS154's 14-bit). Never pass `--noblankcheck`, `--noverify` or `--nocalibrate` for an OTP chip.
+bits, never undo the first. Use only ChipSharp's own builds here, written with `chipsharp flash`, whose OTP check reads
+the chip first and refuses one that holds anything but blank words or this very program. Never pass `--noblankcheck`,
+`--noverify` or `--nocalibrate` to easypdkprog for an OTP chip.
 
-With the board and the 15 V source unplugged, put a **PMS150C** in the socket (a PMS150C-S08 in the SOP8 clamshell or a
-PMS150C-D08), pin 1 at the socket's pin 5; plug both back in.
-1. `easypdkprog -p COM6 -v probe`: `Probing IC... found.`, `TYPE:OTP RSP:0x...`, `IC is supported: PMS150C / PMS15A ...
-   ICID:0xA16`. (The probe writes nothing: its voltages are too low for that.)
-2. `easypdkprog -p COM6 -n PMS150C read blank150.hex`: `Reading IC (1024 words)...done.`; a new chip reads 0x1FFF
-   everywhere but its factory words at 0x3F6-0x3FD.
-3. Write it once: `easypdkprog -p COM6 -n PMS150C write helloworld_pms150c.ihx` (easy-pdk-programmer-software,
-   Examples). Expect: `Writing IC (N words)... done.`, then `Calibrating IC`, `* IHRC SYSCLK=8000000Hz @ 4.00V ...
-   calibration result: ...Hz (0x..)  done.` No "Erasing" line: an OTP chip is not erased.
-4. `easypdkprog -p COM6 -n PMS150C read back150.hex`: the program's words where it is, 0x1FFF after it.
-5. `easypdkprog -p COM6 -n PMS150C start`: `Connected @115200 baud`, `Hello World!` lines (step 5).
+A **PMS171B** first (PDK14, OTP2_2: ChipSharp's `pms171b-bare` targets). With the board and the 15 V source unplugged,
+put a PMS171B-S16 in the socket through an SOP16-to-DIP16 adapter (its pins 5-12 are the socket's, as a PFS154-S16's);
+plug both back in.
+1. `easypdkprog -p COM6 -v probe`: `Probing IC... found.`, `TYPE:OTP RSP:0x...`, `IC is supported: PMS171B ...
+   ICID:0xD36`. (The probe writes nothing: its voltages are too low for that.)
+2. `easypdkprog -p COM6 -n PMS171B read blank171.hex`: `Reading IC (1536 words)...done.`; a new chip reads 0x3FFF
+   everywhere but its factory words at 0x5F6-0x5FF.
+3. Build ChipSharp's hello-world for it (`dotnet build -c Release` in `..\ChipSharp\examples\padauk-hello`), then
+   write it once: `.tools\chipsharp\chipsharp.exe flash ..\ChipSharp\examples\padauk-hello\bin\Release\net10.0\PadaukHello.dll
+   -t pms171b-bare-8mhz`. Expect the chip found blank ("writing it, once and for good"), easypdkprog's `Writing IC (N
+   words)... done.` with no "Erasing" line (an OTP chip is not erased), then `IHRC calibrated: about 8000000 Hz for
+   8000000 Hz at 5.00 V`.
+4. `easypdkprog -p COM6 -n PMS171B read back171.hex`: the program's words where it is, 0x3FFF after it. The same
+   `chipsharp flash` again must say the chip already holds this program and write nothing.
+5. `easypdkprog -p COM6 -n PMS171B start`: `Connected @115200 baud`, `Hello World!` lines (step 5).
+
+A **PMS150C** (PDK13, OTP1_2, 13-bit words) once ChipSharp's PDK13 target is merged: the same five items with
+`-n PMS150C` and its target (a PMS150C-S08 in the SOP8 clamshell or a PMS150C-D08, pin 1 at the socket's pin 5; probe
+`ICID:0xA16`; 1024 words, a new chip 0x1FFF everywhere but 0x3F6-0x3FF). Until then, no PMS150C is written: no outside
+program goes into an OTP chip.
 
 What a failure looks like:
-- `ERROR: Blank check failed.` (or `FPDK_ERROR: chip is not blank`): the chip was written before; it is used up, take a
-  new one. Nothing was written this time.
-- `FPDK_ERROR: command ack failed / wrong icid`: not a PMS150C, or not seated, or a line not connected; nothing was
-  written.
+- `ERROR: Blank check failed.` (or `FPDK_ERROR: chip is not blank`, or `chipsharp flash` saying the chip already holds a
+  program): the chip was written before; it is used up, take a new one. Nothing was written this time.
+- `FPDK_ERROR: command ack failed / wrong icid`: not the chip named, or not seated, or a line not connected; nothing
+  was written.
 - `FPDK_ERROR: setup high vpp/high vdd failed`: VPP 10.5 V not reached (a 15 V source that gave 12 V cannot); nothing
   was written.
 - `ERROR: Verify failed.` (or `FPDK_ERROR: verify failed`) after the write: the chip holds something other than the
@@ -477,6 +571,7 @@ What a failure looks like:
   chip is wasted too.
 
 A capture of an OTP write (if something goes wrong): CH0 ICPCK (pin 9), CH1 PA4 (pin 10, the data to the chip), CH2
-PA6 (pin 7, the chip's data), CH3 VDD (pin 5); SPI decoder with MOSI on PA4: the key `A5 A5 A5 A7`, then blocks of
-2 x 13 + 12 bits, each followed by a clock held about 480 us high while PA4 toggles 8 times.
+PA6 (pin 7, the chip's data), CH3 VDD (pin 5); SPI decoder with MOSI on PA4: the key `5A 5A 5A 57` (a PMS171B;
+`A5 A5 A5 A7` a PMS150C), then blocks of 2 x 14 + 12 bits (a PMS150C: 2 x 13 + 12), each followed by a clock held
+about 480 us high while PA4 toggles 8 times.
 

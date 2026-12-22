@@ -25,11 +25,12 @@ internal static class Pins
     public const int VddControl = 26;   // DAC 2 (8 bits) -> the VDD op-amp stage, gain 1 + 20k / 20k = 2
     public const int VddSense = 34;     // ADC1 channel 6 <- VDD / 6 (100k over 20k); input-only pin
     public const int VppSense = 35;     // ADC1 channel 7 <- VPP / 6; input-only pin
+    public const int BoostSwitch = 27;  // high = the +15 V on (the switch's NPN through 10k, 10k pull-down at its base)
 
     // ---- the target's lines (step 3 on), each through 1 kohm with Schottky clamps to 3.3 V and GND ----
     public const int TargetClock = 18;  // PA3 = ICPCK; also the pulse counter's input in calibration
     public const int TargetData = 19;   // PA6 = ICPDA
     public const int TargetPa4 = 21;    // PA4: data to OTP ICs; the calibration step line
-    public const int TargetPa0 = 22;    // PA0: run mode, to the target's RX (UART2 TX)
-    public const int TargetPa7 = 23;    // PA7: run mode, from the target's TX (UART2 RX)
+    public const int TargetPa0 = 22;    // PA0: run mode, to the target's RX (UART2 TX); an OTP3_1 IC's second clock in 'P'
+    public const int TargetPa7 = 23;    // PA7: run mode, from the target's TX (UART2 RX); held low in an OTP3_1 IC's 'P'
 }

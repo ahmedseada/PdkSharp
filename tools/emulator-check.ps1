@@ -13,18 +13,21 @@
 #   500 ms  'U'            -> 'A', 12, 0, 3300, about 1978, about 4473 (mV; the fixed inputs)
 #   550 ms  'O' 0 V / 12 V -> 'E', 0, 0             (VPP above the board's 11 V: refused, no DAC above step 0)
 #   600 ms  'P'            -> 'A', 16, 0, 0, 4500, 2000, 0  (an empty socket: nothing found)
-# and in chipsim's log: 'P' tries a flash IC, then the three OTP kinds, each time VPP's DAC (GPIO25) up before VDD's
-# (GPIO26) and VDD's to 0 before VPP's; it clocks 261 rising edges on GPIO18 (flash: the key, the 16-bit answer, one
-# more: 49; OTP1_2 and OTP2_2: the key and 2 x 16 + 12 bits: 76 each; OTP2_1: the key and 16 + 12: 60); no DAC moves
-# for the refused 'O'.
+# and in chipsim's log: 'P' tries a flash IC, then the four OTP kinds, each time the +15 V switch (GPIO27, a PWM output
+# at 100 %) on first, then VPP's DAC (GPIO25) up before VDD's (GPIO26), VDD's to 0 before VPP's, then the switch off;
+# it clocks 320 rising edges on GPIO18 (flash: the key, the 16-bit answer, one more: 49; OTP1_2 and OTP2_2: the key and
+# 2 x 16 + 12 bits: 76 each; OTP2_1: the key and 16 + 12: 60; OTP3_1: its key of 32 + 27 bits: 59) and 29 on GPIO22
+# (PA0: OTP3_1's 16 + 1 + 12 bits come on PA0's clock); no DAC moves and the switch stays off for the refused 'O'.
+# Every time a supply goes on the switch comes on 10 ms before it (the +15 V's start: Esp32Board.BoostSwitch), so the
+# times below leave room for it.
 # Then a second run, steps 4 and 5 (chipsim's --loop: a part in a Padauk chip's calibration loop on GPIO18 (PA3) and
 # GPIO21 (PA4); --wave and UART2 for the IC's serial port), with VDD's sense at 0.688 V (read as 4.98 V, just under 5 V):
 #   150 ms  'C' IHRC, 5 V, 4 MHz, 7 cycles -> 'A', 8, 0, a trim value and its clock: the part's clock climbs from 3.6 to
 #           4.4 MHz in steps of 100 kHz every 100 ms, so the sweep finds 4 MHz near its 41st value, within 1 kHz;
 #           each of the sweep's 159 steps holds PA4 high in exactly 1 of the part's passes
 #  1900 ms  'C' bandgap, 5 V -> 'A', 8, 0, the first value (a multiple of 0x10) at which PA0 (GPIO22) reads low, which
-#           it does from 1910 ms; its steps hold PA4 high for 1 pass, then 16 each
-#  2000 ms  'X' 5 V -> 'A', 0, 0; the IC's 'U' pulses on PA7 (GPIO23, a 4800 Hz square wave = 9600 baud) from 2010 ms
+#           it does from 1920 ms; its steps hold PA4 high for 1 pass, then 16 each
+#  2000 ms  'X' 5 V -> 'A', 0, 0; the IC's 'U' pulses on PA7 (GPIO23, a 4800 Hz square wave = 9600 baud) from 2020 ms
 #           -> 'D' "Connected @9600 baud\n"; the IC sends "hello\n" (UART2) -> 'D' frames with it; 'D' "hi" from the PC
 #           -> UART2 sends "hi"; 'Q' -> 'A', 0, 0, VDD's DAC to 0
 # Then 'C' IHRC alone at a 2 MHz and an 8 MHz part clock (ChipSharp's PFS154 programs calibrate at 2 MHz, free-pdk's
@@ -42,7 +45,7 @@ New-Item -ItemType Directory -Force $out | Out-Null
 $uart = Join-Path $out "uart0.bin"
 $logFile = Join-Path $out "chipsim.log"
 
-& $chipsim esp32 $image --ms 700 --uart0 $uart --adc 'GPIO34=0.188V' --adc 'GPIO35=0.6037V' `
+& $chipsim esp32 $image --ms 800 --uart0 $uart --adc 'GPIO34=0.188V' --adc 'GPIO35=0.6037V' `
     --send 'UART0=I\x00@150ms' `
     --send 'UART0=L\x01\x05@200ms' `
     --input GPIO13=low@240ms --send 'UART0=B\x00@250ms' `
@@ -94,30 +97,38 @@ if ($rest.Length -ne $tail.Count -or -not [Linq.Enumerable]::SequenceEqual($rest
     throw "'O' and 'P''s answers differ"
 }
 
-# the log: LEDs, the DACs' order, the probe's clock
+# the log: LEDs, the DACs' and the +15 V switch's order, the probe's clocks
 $log = Get-Content $logFile
 function At($line) { [double]($line -replace '^\[\s*([0-9.]+) ms\].*$', '$1') }
 foreach ($line in "GPIO4 high", "GPIO17 high") {
     if (-not ($log | Where-Object { $_ -match "\] $line$" -and (At $_) -ge 200 })) { throw "no '$line' after 'L' 0x05" }
 }
-$refused = @($log | Where-Object { $_ -match "\] GPIO2[56] DAC" -and $_ -notmatch "\(step 0\)" -and (At $_) -ge 500 -and (At $_) -lt 600 })
-if ($refused.Count -ne 0) { $refused | ForEach-Object { Write-Host $_ }; throw "a DAC moved for the refused 'O'" }
-$dacs = @($log | Where-Object { $_ -match "\] GPIO2[56] DAC" -and (At $_) -ge 600 })
-$order = $dacs.Count -eq 16
-for ($i = 0; $order -and $i -lt 16; $i += 4) {
-    $order = $dacs[$i] -match "GPIO25 DAC" -and $dacs[$i] -notmatch "\(step 0\)" -and $dacs[$i + 1] -match "GPIO26 DAC" -and
-        $dacs[$i + 2] -match "GPIO26 DAC 0.000 V" -and $dacs[$i + 3] -match "GPIO25 DAC 0.000 V"
+$refused = @($log | Where-Object { ($_ -match "\] GPIO2[56] DAC" -and $_ -notmatch "\(step 0\)" -or $_ -match "\] GPIO27 PWM steady high") -and
+    (At $_) -ge 500 -and (At $_) -lt 600 })
+if ($refused.Count -ne 0) { $refused | ForEach-Object { Write-Host $_ }; throw "a DAC moved or the +15 V came on for the refused 'O'" }
+# each of 'P''s 5 tries: the switch on (chipsim reports a PWM output held high as "steady high"), VPP up, VDD up, VDD
+# off, VPP off, the switch off
+$supply = @($log | Where-Object { ($_ -match "\] GPIO2[56] DAC" -or $_ -match "\] GPIO27 PWM steady") -and (At $_) -ge 600 })
+$order = $supply.Count -eq 30
+for ($i = 0; $order -and $i -lt 30; $i += 6) {
+    $order = $supply[$i] -match "GPIO27 PWM steady high" -and
+        $supply[$i + 1] -match "GPIO25 DAC" -and $supply[$i + 1] -notmatch "\(step 0\)" -and $supply[$i + 2] -match "GPIO26 DAC" -and
+        $supply[$i + 2] -notmatch "\(step 0\)" -and $supply[$i + 3] -match "GPIO26 DAC 0.000 V" -and
+        $supply[$i + 4] -match "GPIO25 DAC 0.000 V" -and $supply[$i + 5] -match "GPIO27 PWM steady low"
 }
 if (-not $order) {
-    $dacs | ForEach-Object { Write-Host $_ }
-    throw "the DACs did not go VPP up, VDD up, VDD off, VPP off for each of 'P''s 4 tries"
+    $supply | ForEach-Object { Write-Host $_ }
+    throw "the supplies did not go +15 V on, VPP up, VDD up, VDD off, VPP off, +15 V off for each of 'P''s 5 tries"
 }
 $clocks = @($log | Where-Object { $_ -match "\] GPIO18 high$" -and (At $_) -ge 600 }).Count
-if ($clocks -ne 261) { throw "'P' clocked $clocks rising edges on GPIO18, not 261" }
+if ($clocks -ne 320) { throw "'P' clocked $clocks rising edges on GPIO18, not 320" }
+$pa0 = @($log | Where-Object { $_ -match "\] GPIO22 high$" -and (At $_) -ge 600 }).Count
+if ($pa0 -ne 29) { throw "'P' clocked $pa0 rising edges on GPIO22 (PA0, OTP3_1's clock), not 29" }
 
 $answered = ($log | Where-Object { $_ -match "UART0: .*FREE-PDK" } | Select-Object -First 1) -replace "[^\x20-\x7e]", "."
 Write-Host "OK: $($actual.Length) bytes on UART0 as expected; LEDs 1 and 3 lit by 'L'; 'U' $reference / $vdd / $vpp mV;"
-Write-Host "    'O' above the limit refused with no DAC moved; 'P': flash and 3 OTP tries, each VPP then VDD up and VDD then VPP off, 261 clocks, nothing found."
+Write-Host "    'O' above the limit refused with no DAC moved and the +15 V off; 'P': flash and 4 OTP tries, each +15 V on, VPP then VDD up,"
+Write-Host "    VDD then VPP off, +15 V off; 320 clocks on PA3 and 29 on PA0 (OTP3_1), nothing found."
 Write-Host "    first version answer: $answered (the request came at 150.000 ms; the reply's 48 bytes take 4.2 ms at 115200)"
 
 # ---- the second run: 'C' (calibration) and run mode ('X', 'D', 'Q') ----
@@ -130,13 +141,13 @@ foreach ($at in 150, 250, 350, 450, 550, 650, 750, 850, 950) {
 }
 & $chipsim esp32 $image --ms 2150 --uart0 $uart2 --adc 'GPIO34=0.688V' --adc 'GPIO35=0V' @loops `
     --send 'UART0=C\x10\x01\x00\x00\x00\x88\x13\x00\x00\x00\x09\x3d\x00\x07\x00\x00\x00@150ms' `
-    --input GPIO22=high --input GPIO22=low@1910ms `
+    --input GPIO22=high --input GPIO22=low@1920ms `
     --send 'UART0=C\x10\x03\x00\x00\x00\x88\x13\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00@1900ms' `
     --send 'UART0=X\x04\x88\x13\x00\x00@2000ms' `
-    --wave GPIO23=4800@2010ms --wave GPIO23=0@2015ms `
-    --send 'UART2=hello\n@2030ms' `
-    --send 'UART0=D\x02hi@2050ms' `
-    --send 'UART0=Q\x00@2080ms' *> $logFile2
+    --wave GPIO23=4800@2020ms --wave GPIO23=0@2025ms `
+    --send 'UART2=hello\n@2040ms' `
+    --send 'UART0=D\x02hi@2060ms' `
+    --send 'UART0=Q\x00@2090ms' *> $logFile2
 if ($LASTEXITCODE -ne 0) { Get-Content $logFile2; throw "chipsim failed ($LASTEXITCODE)" }
 
 # UART0's bytes as frames: [type][length, 2 bytes][payload]
@@ -162,7 +173,7 @@ function Frame($n, $type, $length) {
 $ihrc = Frame 0 'A' 8
 $trim = [BitConverter]::ToUInt32($ihrc, 0); $clock = [BitConverter]::ToUInt32($ihrc, 4)
 if ($trim -lt 38 -or $trim -gt 52 -or [Math]::Abs([long]$clock - 4000000) -gt 1000) { throw "'C' IHRC answered $trim, $clock Hz" }
-# 'C' bandgap: a multiple of 0x10, after PA0 went low at 1910 ms (when depends on how fast VDD settled)
+# 'C' bandgap: a multiple of 0x10, after PA0 went low at 1920 ms (when depends on how fast VDD settled)
 $bandgap = Frame 1 'A' 8
 $value = [BitConverter]::ToUInt32($bandgap, 0)
 if ($value % 16 -ne 0 -or $value -lt 0x20 -or $value -gt 0xC0 -or [BitConverter]::ToUInt32($bandgap, 4) -ne 0) {
@@ -192,7 +203,8 @@ if ($steps.Count -ne 1 + $value / 16 -or $steps[0].Passes -ne 1 -or @($steps | S
     throw "the bandgap's gates: $(($steps | ForEach-Object Passes) -join ', ')"
 }
 if (-not ($log2 | Where-Object { $_ -match "\] UART2: hi" })) { throw "'D' hi did not reach UART2" }
-if (-not ($log2 | Where-Object { $_ -match "\] GPIO26 DAC 0.000 V" -and (At $_) -ge 2080 })) { throw "'Q' did not switch VDD off" }
+if (-not ($log2 | Where-Object { $_ -match "\] GPIO26 DAC 0.000 V" -and (At $_) -ge 2090 })) { throw "'Q' did not switch VDD off" }
+if (-not ($log2 | Where-Object { $_ -match "\] GPIO27 PWM steady low" -and (At $_) -ge 2090 })) { throw "'Q' did not switch the +15 V off" }
 
 Write-Host "OK: steps 4-5: 'C' IHRC -> trim $trim at $clock Hz (159 gates of 1 pass each); 'C' bandgap -> 0x$($value.ToString('X2'))"
 Write-Host "    ($($steps.Count) gates: 1 pass, then 16 each); 'X' -> 'Connected @9600 baud', 'hello' forwarded, 'hi' to UART2; 'Q' VDD off."
@@ -228,7 +240,7 @@ foreach ($baud in 57600, 115200) {
     $uart4 = Join-Path $out "uart0-run-$baud.bin"
     $logFile4 = Join-Path $out "chipsim-run-$baud.log"
     & $chipsim esp32 $image --ms 260 --uart0 $uart4 --adc 'GPIO34=0.688V' --adc 'GPIO35=0V' `
-        --send 'UART0=X\x04\x88\x13\x00\x00@150ms' --wave "GPIO23=$($baud / 2)@160ms" --wave 'GPIO23=0@161ms' `
+        --send 'UART0=X\x04\x88\x13\x00\x00@150ms' --wave "GPIO23=$($baud / 2)@170ms" --wave 'GPIO23=0@171ms' `
         --send 'UART2=hello\n@200ms' --send 'UART0=Q\x00@230ms' *> $logFile4
     if ($LASTEXITCODE -ne 0) { Get-Content $logFile4; throw "chipsim failed ($LASTEXITCODE)" }
     $actual = [IO.File]::ReadAllBytes($uart4)

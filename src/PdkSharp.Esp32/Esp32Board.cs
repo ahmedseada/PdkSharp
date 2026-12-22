@@ -9,8 +9,9 @@ namespace PdkSharp.Esp32;
 /// <summary>
 /// The classic ESP32 board for the engine: its LEDs and button (step 1), and its two supplies (step 2): each an 8-bit
 /// DAC into an LM358 stage (VDD x 2 from GPIO26, VPP x 3.94 from GPIO25), measured through a 100k / 20k divider on an
-/// ADC1 input (GPIO34, GPIO35); and the target's clock and data lines (step 3: GPIO18 to PA3, GPIO19 to PA6, each
-/// through 1 kohm with Schottky clamps). README.md has the circuit.
+/// ADC1 input (GPIO34, GPIO35), the stages' +15 V behind a switch on GPIO27; and the target's lines (step 3 on: GPIO18
+/// to PA3, GPIO19 to PA6, GPIO21 to PA4, GPIO22 to PA0, GPIO23 to PA7, each through 1 kohm with Schottky clamps).
+/// README.md has the circuit.
 /// </summary>
 internal struct Esp32Board : IBoard
 {
@@ -31,20 +32,31 @@ internal struct Esp32Board : IBoard
     // readings averaged for one measurement
     private const int Samples = 16;
 
+    // the boost switch's PWM (held at 0 or 100 % duty: a level; README "The +15 V switch"): a period of 100 us, so a new
+    // level takes the pin within about 0.1 ms (ChipSharp's ESP32 PWM takes a duty at the next period)
+    private const int BoostPwmHertz = 10000;
+
+    // how long the +15 V takes to come up once switched on: an MT3608 module behind the switch charging its own output
+    // capacitor and the 47 uF at the LM358 from 5 V to 15 V, estimated at about 5 ms from a USB port's 0.5 A (not
+    // measured yet: step 2's meter checks); the regulation's own settle check (two readings that agree) covers a slower one
+    private const int BoostStartMilliseconds = 10;
+
     /// <summary>9.1: the classic ESP32 (see Protocol.HardwareMajor).</summary>
     public readonly int HardwareMinor => 1;
 
     /// <summary>
-    /// Sets the pins up: the DACs at 0 V first (the 220k pull-downs held the op-amp inputs at 0 V until now), the
-    /// sense pins as analog inputs, the LEDs as outputs (off), the button as an input with its pull-up, and every pin
-    /// of the target as an input, so that nothing drives the socket (the clock and data lines pulled down, as the
-    /// Easy PDK keeps them). Then all LEDs light for 100 ms: a sign the firmware (re)started, which also shows whether
-    /// opening the serial port resets the board.
+    /// Sets the pins up: the DACs at 0 V first (the 220k pull-downs held the op-amp inputs at 0 V until now), the boost
+    /// switch a PWM output, low (the +15 V off; its 10k pull-down held it off until now), the sense pins as analog
+    /// inputs, the LEDs as outputs (off), the button as an input with its pull-up, and every pin of the target as an
+    /// input, so that nothing drives the socket (the clock and data lines pulled down, as the Easy PDK keeps them). Then
+    /// all LEDs light for 100 ms: a sign the firmware (re)started, which also shows whether opening the serial port
+    /// resets the board.
     /// </summary>
     public static void Start()
     {
         Dac.Output(Pins.VppControl);
         Dac.Output(Pins.VddControl);
+        Pwm.Output(Pins.BoostSwitch, BoostPwmHertz);
         Adc.Input(Pins.VddSense);
         Adc.Input(Pins.VppSense);
 
@@ -78,7 +90,9 @@ internal struct Esp32Board : IBoard
     public readonly int FullScaleMillivolts(Supply supply) =>
         DacMillivolts * (supply == Supply.Vdd ? VddGainThousandths : VppGainThousandths) / 1000;
 
-    // the PFS154/PFS173/PMS150C table needs at most 5.8 V and 10.5 V; an LM358 on 15 V gives about 13 V at most
+    // easypdkprog 1.3's table needs at most VDD 5.8 V and VPP 11.0 V (the PMS154C's; PFS154/PFS173 9.0 V, PMS150C and
+    // PMS171B 10.5 V); an LM358 on 15 V gives about 13 V at most. A request above is refused, never clamped (the
+    // PMS150G's 7.0 V VDD of the unreleased protocol 1.5 among them)
     public readonly int LimitMillivolts(Supply supply) => supply == Supply.Vdd ? 6000 : 11000;
 
     public readonly void SetControl(Supply supply, int step) =>
@@ -98,6 +112,19 @@ internal struct Esp32Board : IBoard
     }
 
     public readonly int ReferenceMillivolts => DacMillivolts;
+
+    // GPIO27 drives the +15 V switch: a PWM output held at 100 % duty while on, so that ChipSharp's failure stop drives it
+    // low (ChipSharp docs/hardware/pwm.md, "At a fatal stop": every PWM output low), 0 % while off; at reset it is an
+    // input and the switch's 10k pull-down keeps the +15 V off. On, it waits for the +15 V to come up. Without a switch
+    // wired (a +15 V that is always on) nothing changes but the wait.
+    public readonly void BoostSwitch(bool on)
+    {
+        Pwm.Duty(Pins.BoostSwitch, on ? 1.0 : 0.0);
+        if (on)
+        {
+            Timing.DelayMilliseconds(BoostStartMilliseconds);
+        }
+    }
 
     // the DAC, the LM358 (0.3 V/us) with 100 nF on its output, and the divider into the ADC's sampling: 2 ms is ample
     public readonly int SettleMicroseconds => 2000;
@@ -151,6 +178,22 @@ internal struct Esp32Board : IBoard
     }
 
     public readonly void Pa4Write(bool high) => Pin.Write(Pins.TargetPa4, high);
+
+    // PA0 and PA7 as outputs only in an OTP3_1 IC's probe (TargetLinesIdle makes them inputs again; run mode is
+    // stopped before any IC command, so UART2 does not hold them then)
+    public readonly void Pa0Output()
+    {
+        Pin.Write(Pins.TargetPa0, false);
+        Pin.Output(Pins.TargetPa0);
+    }
+
+    public readonly void Pa0Write(bool high) => Pin.Write(Pins.TargetPa0, high);
+
+    public readonly void Pa7Output()
+    {
+        Pin.Write(Pins.TargetPa7, false);
+        Pin.Output(Pins.TargetPa7);
+    }
 
     public readonly int InterruptsOff() => Interrupts.Off();
 

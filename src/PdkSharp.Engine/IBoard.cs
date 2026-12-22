@@ -14,14 +14,21 @@ public enum Supply
 /// <summary>
 /// What a programmer board has around its microcontroller, as the engine uses it: the LEDs, the button, a millisecond
 /// count, and (step 2) the two supplies, each a control output (a DAC, or PWM through a filter) into an op-amp stage
-/// whose output the board measures; (step 3) the target's clock and data lines. Later steps add PA4, PA0, PA7 and the
-/// pulse counter. A board implements it
-/// with a struct; the engine calls it through a generic constraint.
+/// whose output the board measures, and the switch of the stages' +15 V; (step 3) the target's clock and data lines;
+/// PA4, PA0 and PA7, the pulse counter and the target's UART. A board implements it with a struct; the engine calls it
+/// through a generic constraint.
 /// </summary>
 /// <remarks>
+/// <para>
 /// The engine regulates each supply itself (<see cref="Supplies"/>): it starts from the board's model (the step for a
 /// voltage, from <see cref="FullScaleMillivolts"/>), then corrects with what <see cref="MeasureMillivolts"/> reads. So
 /// the board only drives and measures; it never decides a voltage.
+/// </para>
+/// <para>
+/// Nothing here depends on the target's core: a PDK13 (13-bit words, the PMS150C), a PDK14 (the PFS154, the PMS171B) and
+/// a PDK15 (the PFS173) IC use the same lines, and the word width, the address bits and the voltages come from the PC in
+/// each command.
+/// </para>
 /// </remarks>
 public interface IBoard
 {
@@ -56,6 +63,15 @@ public interface IBoard
 
     /// <summary>What 'U' reports as the reference: the board's measurement reference, in millivolts (3300 on the ESP32).</summary>
     int ReferenceMillivolts { get; }
+
+    /// <summary>
+    /// Switches the +15 V that powers the supplies' op-amp stages on or off (a boost converter behind a transistor
+    /// switch, as the Easy PDK switches its own). On: returns once the +15 V has come up (the board waits as long as its
+    /// boost needs). The engine switches it on before either supply's control goes above step 0, and off once both are
+    /// back at 0: in <see cref="Supplies.Off"/> (after both controls are at 0) and in <see cref="Engine.SafeState"/>. A
+    /// board without a switch does nothing (and does not wait).
+    /// </summary>
+    void BoostSwitch(bool on);
 
     /// <summary>
     /// How long a stage takes to settle after its control output changes, in microseconds (a DAC: under a millisecond; PWM
@@ -115,6 +131,17 @@ public interface IBoard
 
     /// <summary>Drives PA4 high or low (it is an output).</summary>
     void Pa4Write(bool high);
+
+    // ---- PA0 and PA7 for an OTP3_1 IC's probe: PA0 its second clock, PA7 held low ----
+
+    /// <summary>PA0 an output, low (an OTP3_1 IC sends its bits on PA6 on PA0's rising edges).</summary>
+    void Pa0Output();
+
+    /// <summary>Drives PA0 high or low (it is an output).</summary>
+    void Pa0Write(bool high);
+
+    /// <summary>PA7 an output, low.</summary>
+    void Pa7Output();
 
     // ---- calibration (step 4): PA3 counted, PA4 gated in step with it, PA0 read ----
 

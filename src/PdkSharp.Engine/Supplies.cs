@@ -37,7 +37,14 @@ namespace PdkSharp;
 /// </list>
 /// <para>
 /// A request above the board's limit, or one that cannot be met so, fails: the caller then switches both supplies off
-/// (<see cref="Off"/>), as everything that fails does.
+/// (<see cref="Off"/>), as everything that fails does. A request above the limit is refused before anything moves, so
+/// the +15 V is not switched on for it either; there is no clamping to the limit (a chip that asks for more, such as the
+/// PMS150G's 7.0 V VDD in the unreleased protocol 1.5, is refused).
+/// </para>
+/// <para>
+/// The +15 V that powers the stages (<see cref="IBoard.BoostSwitch"/>) is on only while a supply is: switched on before
+/// the first control step above 0, and off once both controls are back at 0 (<see cref="Off"/> always switches it off,
+/// after both controls).
 /// </para>
 /// </remarks>
 public static class Supplies
@@ -63,19 +70,30 @@ public static class Supplies
     private static int _vddStep;
     private static int _vppStep;
     private static int _learnedSettle;   // the settle time the measurements showed the stages need, when longer than the board says
+    private static bool _boostOn;        // the +15 V switched on (IBoard.BoostSwitch)
 
     /// <summary>True while either supply's control output is above 0.</summary>
     public static bool On => _vddStep != 0 || _vppStep != 0;
 
+    /// <summary>True while the +15 V is switched on (from before a supply's first step above 0 until both are at 0).</summary>
+    public static bool BoostOn => _boostOn;
+
     /// <summary>The control step a supply is at.</summary>
     public static int Step(Supply supply) => supply == Supply.Vdd ? _vddStep : _vppStep;
 
-    /// <summary>Both supplies off (VDD first, then VPP, as the Easy PDK leaves programming mode).</summary>
+    /// <summary>
+    /// Both supplies off (VDD first, then VPP, as the Easy PDK leaves programming mode), then the +15 V off, whatever
+    /// state they were in.
+    /// </summary>
     public static void Off<TBoard>(ref TBoard board)
         where TBoard : struct, IBoard
     {
-        Apply(ref board, Supply.Vdd, 0);
-        Apply(ref board, Supply.Vpp, 0);
+        board.SetControl(Supply.Vdd, 0);
+        _vddStep = 0;
+        board.SetControl(Supply.Vpp, 0);
+        _vppStep = 0;
+        board.BoostSwitch(false);
+        _boostOn = false;
     }
 
     /// <summary>
@@ -198,9 +216,17 @@ public static class Supplies
         return measured;
     }
 
+    // a control step set: the +15 V on first when it goes above 0 (the board returns once it is up), off again once both
+    // controls are at 0
     private static void Apply<TBoard>(ref TBoard board, Supply supply, int step)
         where TBoard : struct, IBoard
     {
+        if (step > 0 && !_boostOn)
+        {
+            board.BoostSwitch(true);
+            _boostOn = true;
+        }
+
         board.SetControl(supply, step);
         if (supply == Supply.Vdd)
         {
@@ -209,6 +235,12 @@ public static class Supplies
         else
         {
             _vppStep = step;
+        }
+
+        if (_boostOn && _vddStep == 0 && _vppStep == 0)
+        {
+            board.BoostSwitch(false);
+            _boostOn = false;
         }
     }
 
@@ -220,5 +252,6 @@ public static class Supplies
         _vddStep = 0;
         _vppStep = 0;
         _learnedSettle = 0;
+        _boostOn = false;
     }
 }
